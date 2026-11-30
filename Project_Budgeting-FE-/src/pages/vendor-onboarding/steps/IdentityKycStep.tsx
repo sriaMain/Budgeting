@@ -46,14 +46,14 @@ export const IdentityKycStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
     <InputField id={vendorFieldId(`kyc.${key}`)} label={label} type="date" max={todayIso()} value={k[key]}
       onChange={(e) => patch('kyc', { [key]: e.target.value })} error={errors[`kyc.${key}`]} />
   );
-  const boDetails = (required: boolean) => (
+  const boDetails = (overseas: boolean) => (
     <FormSection
       title="Beneficial ownership"
-      description={required
-        ? 'People who own or control 25% or more (name, country, % held) - or upload a beneficial ownership document on the KYC Documents step.'
+      description={overseas
+        ? 'Optional - people who own or control 25% or more (name, country, % held), or upload a beneficial ownership document on the KYC Documents step.'
         : 'Optional - owners holding 10% or more, where applicable.'}
     >
-      <FieldShell label="Beneficial owners" htmlFor={vendorFieldId('kyc.beneficial_ownership_details')} required={required}
+      <FieldShell label="Beneficial owners" htmlFor={vendorFieldId('kyc.beneficial_ownership_details')}
         error={errors['kyc.beneficial_ownership_details']}>
         <textarea
           id={vendorFieldId('kyc.beneficial_ownership_details')}
@@ -82,7 +82,7 @@ export const IdentityKycStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
           <>
             <FormSection title="Tax registration">
               <div className={GRID}>
-                {text('pan', 'PAN *', { upper: true, placeholder: 'ABCDE1234F', maxLength: 10, hint: '10 characters - the 4th letter shows the holder type (C company, F firm / LLP, P individual).' })}
+                {text('pan', 'PAN', { upper: true, placeholder: 'ABCDE1234F', maxLength: 10, hint: '10 characters - the 4th letter shows the holder type (C company, F firm / LLP, P individual).' })}
                 <div className="mb-5 md:pt-7">
                   <Checkbox
                     id={vendorFieldId('kyc.gst_registered')}
@@ -91,7 +91,7 @@ export const IdentityKycStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
                     onChange={(e) => patch('kyc', { gst_registered: e.target.checked })}
                   />
                 </div>
-                {k.gst_registered && text('gstin', 'GSTIN *', { upper: true, placeholder: '22AAAAA0000A1Z5', maxLength: 15, hint: 'Characters 3-12 are the PAN.' })}
+                {k.gst_registered && text('gstin', 'GSTIN', { upper: true, placeholder: '22AAAAA0000A1Z5', maxLength: 15, hint: 'Characters 3-12 are the PAN.' })}
               </div>
             </FormSection>
 
@@ -99,26 +99,25 @@ export const IdentityKycStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
               <FormSection title={incorporated ? 'Incorporation' : 'Registration'} description={incorporated ? undefined : 'Optional - firm, trust or society registration.'}>
                 <div className={GRID}>
                   {incorporated
-                    ? text('cin', vendorType === 'company' ? 'CIN *' : 'LLPIN *', {
+                    ? text('cin', vendorType === 'company' ? 'CIN' : 'LLPIN', {
                         upper: true,
                         placeholder: vendorType === 'company' ? 'U72900KA2015PTC082988' : 'AAB-1234',
                         maxLength: 21,
                         hint: vendorType === 'company' ? '21-character Corporate Identification Number.' : 'LLP Identification Number (a CIN is accepted too).',
                       })
                     : text('registration_number', 'Registration number')}
-                  {incorporated && date('incorporation_date', 'Date of incorporation *')}
+                  {incorporated && date('incorporation_date', 'Date of incorporation')}
                 </div>
               </FormSection>
             )}
 
-            <FormSection title="Statutory registrations" description="Fill in what applies - each one adds its certificate to the required documents.">
+            <FormSection title="Statutory registrations" description="Optional - fill in what applies and upload its certificate on the KYC Documents step.">
               <div className={GRID}>
                 {text('tan', 'TAN', { upper: true, placeholder: 'ABCD12345E', maxLength: 10 })}
                 {k.tan.trim() ? (
                   <PhoneInput
                     id={vendorFieldId('kyc.tan_mobile')}
                     label="Mobile linked to the TAN"
-                    required
                     value={k.tan_mobile}
                     onChange={(v) => patch('kyc', { tan_mobile: v })}
                     defaultCountry="IN"
@@ -139,10 +138,10 @@ export const IdentityKycStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
               </div>
               {k.msme_registered && (
                 <div className={GRID}>
-                  {text('udyam_number', 'UDYAM registration number *', { upper: true, placeholder: 'UDYAM-MH-01-0000001' })}
+                  {text('udyam_number', 'UDYAM registration number', { upper: true, placeholder: 'UDYAM-MH-01-0000001' })}
                   <SelectField
                     id={vendorFieldId('kyc.msme_category')}
-                    label="MSME category *"
+                    label="MSME category"
                     options={msmeCategories}
                     placeholder="Select category"
                     value={k.msme_category}
@@ -161,12 +160,11 @@ export const IdentityKycStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
                 <CountrySelect
                   id={vendorFieldId('kyc.country_of_tax_residence')}
                   label="Country of tax residence"
-                  required
                   value={k.country_of_tax_residence}
                   onChange={(name) => patch('kyc', { country_of_tax_residence: name, tax_id: '' })}
                   error={errors['kyc.country_of_tax_residence']}
                 />
-                {text('tax_id', `${taxRule?.label || 'Tax identification number'}${taxRule?.required ? ' *' : ''}`, {
+                {text('tax_id', taxRule?.label || 'Tax identification number', {
                   upper: true,
                   placeholder: taxRule?.example || undefined,
                   hint: [taxRule?.help, taxRule?.example ? `e.g. ${taxRule.example}` : ''].filter(Boolean).join(' '),

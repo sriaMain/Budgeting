@@ -35,7 +35,7 @@ export const BasicInfoStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
     <fieldset disabled={!editable} className="min-w-0 space-y-5">
       <FormSection title="Legal identity" description="As registered with the tax / company authorities.">
         <div className={GRID}>
-          <FieldShell label="Vendor type" htmlFor={vendorFieldId('basic.vendor_type')} required error={errors['basic.vendor_type']}
+          <FieldShell label="Vendor type" htmlFor={vendorFieldId('basic.vendor_type')} error={errors['basic.vendor_type']}
             hint={internal ? 'Individuals give a personal tax ID and government ID; businesses their registration documents.' : undefined}>
             {internal ? (
               <select
@@ -62,7 +62,6 @@ export const BasicInfoStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
           <CountrySelect
             id={vendorFieldId('basic.country')}
             label="Country"
-            required
             value={b.country}
             onChange={(name) => wiz.changeCountry(name)}
             error={errors['basic.country']}
@@ -79,15 +78,15 @@ export const BasicInfoStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
         ) : (
           <InputField label="Legal entity name *" placeholder="e.g. Acme Technologies Private Limited" {...field('first_name')} />
         )}
-        <InputField label="Service category *" placeholder="e.g. QA & test engineering" {...field('service_category')} />
+        <InputField label="Service category" placeholder="e.g. QA & test engineering" {...field('service_category')} />
       </FormSection>
 
       <FormSection title="Primary contact">
         <div className={GRID}>
-          <InputField label="Contact person *" autoComplete="name" {...field('contact_person_name')} />
+          <InputField label="Contact person" autoComplete="name" {...field('contact_person_name')} />
           <InputField label="Designation" {...field('contact_person_designation')} />
           {internal ? (
-            <InputField label="Contact email *" type="email" autoComplete="email" placeholder="onboarding@vendor.com" {...field('email')} />
+            <InputField label="Contact email" type="email" autoComplete="email" placeholder="onboarding@vendor.com" {...field('email')} />
           ) : (
             <FieldShell label="Contact email" hint="Onboarding emails go here - ask the inviting team to change it.">
               <p className="py-2.5 text-sm text-gray-900 break-all dark:text-gray-100">{b.email || '—'}</p>

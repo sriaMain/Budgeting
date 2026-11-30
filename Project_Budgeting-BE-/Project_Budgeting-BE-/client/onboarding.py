@@ -17,8 +17,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-import phonenumbers
-
 from core import countries as rules
 from core.document_security import document_counts_as_present, effective_document_status
 
@@ -199,26 +197,17 @@ def has_current_document(company, category: str, documents=None) -> bool:
 # Submission (maker)                                                           #
 # --------------------------------------------------------------------------- #
 
-def _phone_is_valid(value) -> bool:
-    if not value:
-        return False
-    try:
-        number = value if isinstance(value, phonenumbers.PhoneNumber) else phonenumbers.parse(str(value), None)
-    except phonenumbers.NumberParseException:
-        return False
-    return phonenumbers.is_valid_number(number)
-
-
 def _blank(value) -> bool:
     return not (str(value).strip() if value is not None else "")
 
 
 def submission_issues(company, slots=None) -> list[dict]:
-    """Everything the maker still has to provide before "Submit for approval".
+    """Everything the maker still has to fix before "Submit for approval".
 
-    Each issue is {step, field, message}; `step` is a wizard step key and `field` the Company
-    field (or document category) to highlight. Compliance review fields are not the maker's job
-    and are checked at approval instead.
+    Only the legal name is mandatory; every other issue is a value that was entered in the wrong
+    format. Each issue is {step, field, message}; `step` is a wizard step key and `field` the
+    Company field (or document category) to highlight. Compliance review fields are not the
+    maker's job and are checked at approval instead.
     """
     issues: list[dict] = []
 
@@ -227,24 +216,19 @@ def submission_issues(company, slots=None) -> list[dict]:
 
     country = (company.country or "").strip()
     code = rules.resolve_country(country)
-    individual = is_individual(company)
 
-    # Basic information
+    # Basic information. Only the legal name is mandatory; every other value is optional and is
+    # only checked for format when entered.
     if _blank(company.company_name):
         add(STEP_BASIC, "company_name", "Legal name is required.")
-    if not country:
-        add(STEP_BASIC, "country", "Country is required.")
-    elif not code:
+    if country and not code:
         add(STEP_BASIC, "country", "Select the client's country from the list.")
-    if _blank(company.email):
-        add(STEP_BASIC, "email", "Email is required.")
-    if not _phone_is_valid(company.mobile_number):
-        add(STEP_BASIC, "mobile_number", "A valid phone number with its country dialing code is required.")
-    if company.currency not in rules.BILLING_CURRENCIES:
-        add(STEP_BASIC, "currency", "Select the billing currency.")
+    # The client's own email / phone are no longer on the onboarding form (points of contact carry
+    # them); the serializer validates them whenever they are sent, so they don't block submission.
+    if company.currency and company.currency not in rules.BILLING_CURRENCIES:
+        add(STEP_BASIC, "currency", "Select a valid billing currency.")
 
-    # Identity & KYC. PAN and the registration number (CIN / LLPIN) are optional, but are
-    # checked for format when entered.
+    # Identity & KYC. Every identifier is optional, but is checked for format when entered.
     if is_indian(company):
         pan = (company.pan or "").strip().upper()
         gstin = (company.gstin or "").strip().upper()
@@ -259,45 +243,24 @@ def submission_issues(company, slots=None) -> list[dict]:
         entity = tax_entity(company)
         rule = rules.tax_config(code)[entity]
         tax_id = (company.tax_id or "").strip()
-        if not tax_id:
-            if rule["required"]:
-                add(STEP_IDENTITY, "tax_id", f"{rule['label']} is required.")
-        else:
+        if tax_id:
             message = rules.validate_tax_id(tax_id, code, entity)
             if message:
                 add(STEP_IDENTITY, "tax_id", message)
-    if not individual and _blank(company.authorised_signatory_name):
-        add(STEP_IDENTITY, "authorised_signatory_name", "Authorised signatory name is required.")
 
-    # Address
-    if _blank(company.address1):
-        add(STEP_ADDRESS, "address1", "Address line 1 is required.")
-    if _blank(company.city):
-        add(STEP_ADDRESS, "city", "City is required.")
+    # Address (optional; the postal code is checked for the country's format when entered)
     if code:
         postal = rules.postal_config(code)
         postal_code = (company.postal_code or "").strip()
-        if postal["has_postal_code"]:
-            if not postal_code:
-                if postal["required"]:
-                    add(STEP_ADDRESS, "postal_code", f"{postal['label']} is required.")
-            else:
-                message = rules.validate_postal_code(postal_code, code)
-                if message:
-                    add(STEP_ADDRESS, "postal_code", message)
+        if postal["has_postal_code"] and postal_code:
+            message = rules.validate_postal_code(postal_code, code)
+            if message:
+                add(STEP_ADDRESS, "postal_code", message)
 
     # Banking
     _bank_issues(company, add)
 
-    # Commercials
-    if _blank(company.billing_contact):
-        add(STEP_COMMERCIALS, "billing_contact", "Billing contact is required.")
-    if _blank(company.billing_email):
-        add(STEP_COMMERCIALS, "billing_email", "Billing email is required.")
-    if company.payment_terms == "custom" and _blank(company.custom_payment_terms):
-        add(STEP_COMMERCIALS, "custom_payment_terms", "Describe the custom payment terms.")
-    if company.withholding_tax_applicable and company.withholding_tax_percentage is None:
-        add(STEP_COMMERCIALS, "withholding_tax_percentage", "Withholding tax % is required when withholding tax applies.")
+    # Commercials: nothing is required (billing email format is checked by the serializer).
 
     # KYC documents (missing, rejected or expired required documents block submission)
     slots = slot_states(company) if slots is None else slots

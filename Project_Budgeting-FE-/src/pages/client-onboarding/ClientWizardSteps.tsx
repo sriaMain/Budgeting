@@ -1,11 +1,11 @@
-import React from 'react';
-import { ShieldAlert, ShieldCheck } from 'lucide-react';
+import React, { useState } from 'react';
+import { Edit3, Mail, Phone, Plus, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { PocForm } from '../../components/AddPOCModal';
 import { InputField } from '../../components/InputField';
 import { SelectField } from '../../components/SelectField';
 import { Checkbox } from '../../components/Checkbox';
 import { FormSection } from '../../components/onboarding/OnboardingWizard';
 import { CountrySelect } from '../../components/onboarding/CountrySelect';
-import { PhoneInput } from '../../components/onboarding/PhoneInput';
 import { AddressFields } from '../../components/onboarding/AddressFields';
 import { BankDetailsFields } from '../../components/onboarding/BankDetailsFields';
 import { FieldShell } from '../../components/onboarding/FieldShell';
@@ -28,6 +28,7 @@ import {
   type CompanyTag,
   type InvoiceRequirements,
   type PaymentTerms,
+  type POC,
 } from './clientTypes';
 
 type SetField = <K extends keyof ClientFormState>(key: K, value: ClientFormState[K]) => void;
@@ -53,16 +54,48 @@ interface BasicStepProps extends StepBaseProps {
   tags: CompanyTag[];
   onCountryChange: (name: string) => void;
   currencyNotice: React.ReactNode;
+  /** The Points of Contact section (<PointsOfContactSection>), shown between Client and Tags. */
+  contacts?: React.ReactNode;
+  /** "Other" tag: creates the tag (or finds an existing one with that name) and selects it. */
+  onCreateTag: (name: string) => Promise<boolean>;
 }
 
-export const BasicStep: React.FC<BasicStepProps> = ({ form, errors, readOnly, setField, tags, onCountryChange, currencyNotice }) => {
+export const BasicStep: React.FC<BasicStepProps> = ({ form, errors, readOnly, setField, tags, onCountryChange, currencyNotice, contacts, onCreateTag }) => {
   const individual = form.client_type === 'individual';
   const toggleTag = (id: number) =>
     setField('tags', form.tags.includes(id) ? form.tags.filter((t) => t !== id) : [...form.tags, id]);
 
+  // The full business-type list is long: a search box filters it, and the picked ones show as chips.
+  const [tagSearch, setTagSearch] = useState('');
+  const query = tagSearch.trim().toLowerCase();
+  const visibleTags = query ? tags.filter((t) => t.name.toLowerCase().includes(query)) : tags;
+  const selectedTags = tags.filter((t) => form.tags.includes(t.id));
+
+  // "Other" tag: a free-text tag saved to the shared tag list, then selected for this client.
+  const [otherOpen, setOtherOpen] = useState(false);
+  const [otherName, setOtherName] = useState('');
+  const [otherError, setOtherError] = useState('');
+  const [savingTag, setSavingTag] = useState(false);
+  const saveOtherTag = async () => {
+    const name = otherName.trim();
+    if (!name) {
+      setOtherError('Type the tag name');
+      return;
+    }
+    setSavingTag(true);
+    const ok = await onCreateTag(name);
+    setSavingTag(false);
+    if (ok) {
+      setOtherName('');
+      setOtherError('');
+      setOtherOpen(false);
+      setTagSearch('');
+    }
+  };
+
   return (
     <div className="space-y-4">
-      <FormSection title="Client" description="Legal identity and country. These details (plus email and phone) are all that's needed to save a draft.">
+      <FormSection title="Client" description="Legal identity and country. Only the legal name is required; everything else can be filled in later.">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
           <div className="md:col-span-2">
             <InputField
@@ -78,7 +111,7 @@ export const BasicStep: React.FC<BasicStepProps> = ({ form, errors, readOnly, se
           </div>
           <SelectField
             id="client-client_type"
-            label="Client type *"
+            label="Client type"
             options={CLIENT_TYPE_OPTIONS}
             value={form.client_type}
             onChange={(e) => setField('client_type', e.target.value as ClientType)}
@@ -88,7 +121,6 @@ export const BasicStep: React.FC<BasicStepProps> = ({ form, errors, readOnly, se
           <CountrySelect
             id="client-country"
             label="Country"
-            required
             value={form.country}
             onChange={(name) => onCountryChange(name)}
             error={errors.country}
@@ -98,7 +130,7 @@ export const BasicStep: React.FC<BasicStepProps> = ({ form, errors, readOnly, se
           <div>
             <SelectField
               id="client-currency"
-              label="Billing currency *"
+              label="Billing currency"
               options={CURRENCY_OPTIONS}
               value={form.currency}
               onChange={(e) => setField('currency', e.target.value as ClientCurrency)}
@@ -110,66 +142,257 @@ export const BasicStep: React.FC<BasicStepProps> = ({ form, errors, readOnly, se
         </div>
       </FormSection>
 
-      <FormSection title="Contact" description="How to reach the client. The phone number is stored with its country dialing code.">
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
-          {!individual && (
-            <div className="md:col-span-2">
-              <InputField
-                id="client-contact_person"
-                label="Contact person"
-                value={form.contact_person}
-                onChange={(e) => setField('contact_person', e.target.value)}
-                error={errors.contact_person}
-                disabled={readOnly}
-                maxLength={150}
-                placeholder="Primary contact at the client"
-              />
+      {contacts}
+
+      <FormSection
+        title="Tags"
+        description="Business type / industry (optional). Search the list and tick everything that applies, or choose Other to add one that's missing."
+      >
+        {selectedTags.length > 0 && (
+          <div className="mb-3 flex flex-wrap gap-2">
+            {selectedTags.map((tag) => (
+              <span
+                key={tag.id}
+                className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 dark:bg-blue-500/15 dark:text-blue-300"
+              >
+                {tag.name}
+                {!readOnly && (
+                  <button type="button" onClick={() => toggleTag(tag.id)} aria-label={`Remove ${tag.name}`} className="rounded-full hover:text-blue-900 dark:hover:text-blue-100">
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="relative mb-2 max-w-md">
+          <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+          <input
+            id="client-tag-search"
+            aria-label="Search business types"
+            value={tagSearch}
+            onChange={(e) => setTagSearch(e.target.value)}
+            placeholder={`Search ${tags.length} business types`}
+            className={`${INPUT_CLASS} pl-9`}
+          />
+        </div>
+        <div className="max-h-64 overflow-y-auto rounded-lg border border-gray-200 p-3 dark:border-gray-800">
+          {tags.length === 0 ? (
+            <p className="text-sm text-gray-400 dark:text-gray-500">No tags yet - choose Other to add one.</p>
+          ) : visibleTags.length === 0 ? (
+            <div className="flex flex-wrap items-center gap-2 text-sm text-gray-500 dark:text-gray-400">
+              No business type matches "{tagSearch.trim()}".
+              {!readOnly && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOtherName(tagSearch.trim());
+                    setOtherError('');
+                    setOtherOpen(true);
+                  }}
+                  className="font-semibold text-blue-600 hover:underline dark:text-blue-400"
+                >
+                  Add it as a new tag
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 gap-y-2.5">
+              {visibleTags.map((tag) => (
+                <Checkbox
+                  key={tag.id}
+                  id={`client-tag-${tag.id}`}
+                  label={tag.name}
+                  checked={form.tags.includes(tag.id)}
+                  onChange={() => toggleTag(tag.id)}
+                  disabled={readOnly}
+                />
+              ))}
             </div>
           )}
-          <InputField
-            id="client-email"
-            label="Email *"
-            type="email"
-            value={form.email}
-            onChange={(e) => setField('email', e.target.value)}
-            error={errors.email}
-            disabled={readOnly}
-            placeholder="contact@client.com"
-            autoComplete="off"
-          />
-          <PhoneInput
-            id="client-phone"
-            label="Phone"
-            required
-            value={form.phone}
-            onChange={(e164) => setField('phone', e164)}
-            defaultCountry={form.country}
-            error={errors.mobile_number || errors.country_code}
+        </div>
+        <div className="mt-3">
+          <Checkbox
+            id="client-tag-other"
+            label="Other"
+            checked={otherOpen}
+            onChange={() => {
+              if (!otherOpen && !otherName) setOtherName(tagSearch.trim());
+              setOtherOpen((open) => !open);
+              setOtherError('');
+            }}
             disabled={readOnly}
           />
         </div>
-      </FormSection>
-
-      <FormSection title="Tags" description="Industry or segment tags (optional).">
-        {tags.length === 0 ? (
-          <p className="text-sm text-gray-400 dark:text-gray-500">No tags configured yet.</p>
-        ) : (
-          <div className="flex flex-wrap gap-x-5 gap-y-3">
-            {tags.map((tag) => (
-              <Checkbox
-                key={tag.id}
-                id={`client-tag-${tag.id}`}
-                label={tag.name}
-                checked={form.tags.includes(tag.id)}
-                onChange={() => toggleTag(tag.id)}
-                disabled={readOnly}
+        {otherOpen && !readOnly && (
+          <div className="mt-3 max-w-md">
+            <div className="flex gap-2">
+              <input
+                id="client-tag-other-name"
+                aria-label="New tag name"
+                value={otherName}
+                onChange={(e) => {
+                  setOtherName(e.target.value);
+                  setOtherError('');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void saveOtherTag();
+                  }
+                }}
+                maxLength={100}
+                placeholder="Type a tag, e.g. Healthcare"
+                disabled={savingTag}
+                autoFocus
+                className={INPUT_CLASS}
               />
-            ))}
+              <button
+                type="button"
+                onClick={() => void saveOtherTag()}
+                disabled={savingTag}
+                className="shrink-0 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 transition-colors disabled:opacity-50"
+              >
+                {savingTag ? 'Saving...' : 'Save tag'}
+              </button>
+            </div>
+            {otherError && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{otherError}</p>}
           </div>
         )}
         {errors.tags && <p className="mt-2 text-sm text-red-600 dark:text-red-400">{errors.tags}</p>}
       </FormSection>
     </div>
+  );
+};
+
+/* ------------------------------------------------------------------ */
+/* Points of Contact (a section of Basic information)                  */
+/* ------------------------------------------------------------------ */
+
+/** Which contact form is open: a new contact, an existing contact's id, or none. */
+export type PocEditTarget = 'new' | number | null;
+
+interface PointsOfContactSectionProps {
+  /** The saved client; contacts are added against it, so it has to be saved first. */
+  clientId?: number;
+  companyName: string;
+  country: string;
+  /** This client's contacts. */
+  pocs: POC[];
+  readOnly: boolean;
+  /** Form to open on arrival (e.g. "Add POC" / edit on the client details page). */
+  initialEdit?: PocEditTarget;
+  /** A contact was created or updated (it is saved straight away). */
+  onSaved: (poc: POC) => void;
+  /** New client: saves it (legal name required) so contacts can be added. Resolves to its id, or null. */
+  onSaveClient?: () => Promise<number | null>;
+}
+
+const ADD_BUTTON_CLASS =
+  'inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 transition-colors disabled:opacity-50';
+
+export const PointsOfContactSection: React.FC<PointsOfContactSectionProps> = ({
+  clientId, companyName, country, pocs, readOnly, initialEdit = null, onSaved, onSaveClient,
+}) => {
+  const [editing, setEditing] = useState<PocEditTarget>(readOnly ? null : initialEdit);
+  const [savingClient, setSavingClient] = useState(false);
+  const editingPoc = typeof editing === 'number' ? pocs.find((p) => p.id === editing) : undefined;
+  const formOpen = !!clientId && (editing === 'new' || !!editingPoc);
+
+  const description = 'The people at the client your team works with (optional). Each contact is saved as soon as you add it.';
+
+  if (!clientId) {
+    const saveThenAdd = async () => {
+      if (!onSaveClient) return;
+      setSavingClient(true);
+      const id = await onSaveClient();
+      setSavingClient(false);
+      if (id) setEditing('new');
+    };
+    return (
+      <FormSection
+        title="Points of Contact"
+        description={description}
+        actions={
+          !readOnly && onSaveClient ? (
+            <button type="button" onClick={() => void saveThenAdd()} disabled={savingClient} className={ADD_BUTTON_CLASS}>
+              <Plus className="w-3.5 h-3.5" /> {savingClient ? 'Saving client...' : 'Add POC'}
+            </button>
+          ) : undefined
+        }
+      >
+        <p className="text-sm text-gray-400 dark:text-gray-500">
+          No contacts yet. Adding one saves the client first (only the legal name is needed).
+        </p>
+      </FormSection>
+    );
+  }
+
+  return (
+    <FormSection
+      title="Points of Contact"
+      description={description}
+      actions={
+        !readOnly && !formOpen ? (
+          <button type="button" onClick={() => setEditing('new')} className={ADD_BUTTON_CLASS}>
+            <Plus className="w-3.5 h-3.5" /> Add POC
+          </button>
+        ) : undefined
+      }
+    >
+      <div className="space-y-4">
+        {pocs.length === 0 ? (
+          <p className="text-sm text-gray-400 dark:text-gray-500">No contacts yet.</p>
+        ) : (
+          <ul className="divide-y divide-gray-100 dark:divide-gray-800">
+            {pocs.map((poc) => (
+              <li key={poc.id} className="flex items-start gap-3 py-3 first:pt-0 last:pb-0">
+                <div className="w-8 h-8 rounded-full bg-blue-100 text-blue-700 flex items-center justify-center text-xs font-bold flex-shrink-0 dark:bg-blue-500/15 dark:text-blue-300">
+                  {(poc.poc_name || poc.first_name || '?').substring(0, 1).toUpperCase()}
+                </div>
+                <div className="min-w-0 flex-1 text-sm">
+                  <p className="font-semibold text-gray-900 dark:text-white">{poc.poc_name}</p>
+                  {poc.designation && <p className="text-xs text-gray-600 dark:text-gray-300">{poc.designation}</p>}
+                  <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-gray-500 dark:text-gray-400">
+                    {poc.poc_email && <span className="inline-flex items-center gap-1 break-all"><Mail className="w-3 h-3" /> {poc.poc_email}</span>}
+                    {poc.poc_mobile && <span className="inline-flex items-center gap-1"><Phone className="w-3 h-3" /> {poc.poc_mobile}</span>}
+                  </div>
+                </div>
+                {!readOnly && !formOpen && (
+                  <button
+                    type="button"
+                    onClick={() => setEditing(poc.id)}
+                    className="p-1.5 rounded text-gray-600 hover:text-blue-800 hover:bg-blue-50 transition-all dark:text-gray-400 dark:hover:text-blue-300 dark:hover:bg-blue-500/10"
+                    aria-label={`Edit ${poc.poc_name}`}
+                  >
+                    <Edit3 size={14} />
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
+        {formOpen && (
+          <div className="rounded-lg border border-blue-200 bg-blue-50/40 p-4 dark:border-blue-500/30 dark:bg-blue-500/5">
+            <p className="mb-3 text-sm font-semibold text-gray-900 dark:text-white">{editingPoc ? `Edit ${editingPoc.poc_name}` : 'Add POC'}</p>
+            <PocForm
+              key={editingPoc?.id ?? 'new'}
+              companyId={clientId}
+              companyName={companyName}
+              defaultCountry={country}
+              poc={editingPoc}
+              showClient={false}
+              onSave={(saved) => {
+                onSaved(saved);
+                setEditing(null);
+              }}
+              onCancel={() => setEditing(null)}
+            />
+          </div>
+        )}
+      </div>
+    </FormSection>
   );
 };
 
@@ -240,7 +463,7 @@ export const IdentityStep: React.FC<IdentityStepProps> = ({ form, errors, readOn
             <div>
               <InputField
                 id="client-tax_id"
-                label={`${taxRule?.label ?? 'Tax ID'}${taxRule?.required ? ' *' : ''}`}
+                label={taxRule?.label ?? 'Tax ID'}
                 value={form.tax_id}
                 onChange={(e) => setField('tax_id', e.target.value.toUpperCase().slice(0, 50))}
                 error={errors.tax_id}
@@ -257,7 +480,7 @@ export const IdentityStep: React.FC<IdentityStepProps> = ({ form, errors, readOn
       </FormSection>
 
       {!individual && (
-        <FormSection title="Registration & authorised signatory" description="The person who signs for the client must be named here; their photo ID goes in KYC Documents.">
+        <FormSection title="Registration & authorised signatory" description="The person who signs for the client; their photo ID goes in KYC Documents.">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
             <div className="md:col-span-2">
               <InputField
@@ -273,7 +496,7 @@ export const IdentityStep: React.FC<IdentityStepProps> = ({ form, errors, readOn
             </div>
             <InputField
               id="client-authorised_signatory_name"
-              label="Authorised signatory name *"
+              label="Authorised signatory name"
               value={form.authorised_signatory_name}
               onChange={(e) => setField('authorised_signatory_name', e.target.value)}
               error={errors.authorised_signatory_name}
@@ -339,7 +562,6 @@ export const AddressStep: React.FC<AddressStepProps> = ({ form, errors, readOnly
       onChange={patchAddress}
       country={form.country}
       errors={addressErrorsFrom(errors)}
-      required
       disabled={readOnly}
     />
   </FormSection>
@@ -427,7 +649,7 @@ export const CommercialsStep: React.FC<CommercialsStepProps> = ({ form, errors, 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
         <SelectField
           id="client-payment_terms"
-          label="Payment terms *"
+          label="Payment terms"
           options={PAYMENT_TERMS_OPTIONS}
           value={form.payment_terms}
           onChange={(e) => setField('payment_terms', e.target.value as PaymentTerms)}
@@ -437,7 +659,7 @@ export const CommercialsStep: React.FC<CommercialsStepProps> = ({ form, errors, 
         {form.payment_terms === 'custom' && (
           <InputField
             id="client-custom_payment_terms"
-            label="Custom payment terms *"
+            label="Custom payment terms"
             value={form.custom_payment_terms}
             onChange={(e) => setField('custom_payment_terms', e.target.value)}
             error={errors.custom_payment_terms}
@@ -483,7 +705,7 @@ export const CommercialsStep: React.FC<CommercialsStepProps> = ({ form, errors, 
         {form.withholding_tax_applicable && (
           <InputField
             id="client-withholding_tax_percentage"
-            label="Withholding tax % *"
+            label="Withholding tax %"
             type="number"
             inputMode="decimal"
             min={0}
@@ -503,7 +725,7 @@ export const CommercialsStep: React.FC<CommercialsStepProps> = ({ form, errors, 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
         <InputField
           id="client-billing_contact"
-          label="Billing contact *"
+          label="Billing contact"
           value={form.billing_contact}
           onChange={(e) => setField('billing_contact', e.target.value)}
           error={errors.billing_contact}
@@ -513,7 +735,7 @@ export const CommercialsStep: React.FC<CommercialsStepProps> = ({ form, errors, 
         />
         <InputField
           id="client-billing_email"
-          label="Billing email *"
+          label="Billing email"
           type="email"
           value={form.billing_email}
           onChange={(e) => setField('billing_email', e.target.value)}

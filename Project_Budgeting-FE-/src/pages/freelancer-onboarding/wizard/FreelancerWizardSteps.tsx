@@ -196,21 +196,21 @@ const BasicStep: React.FC<StepProps> = ({ w, choices, disabled }) => {
       <FormSection title="Contact details">
         <div className={GRID}>
           <TextInput
-            id="fl-email" label="Email address" type="email" required value={form.email}
+            id="fl-email" label="Email address" type="email" value={form.email}
             onChange={(v) => patch({ email: v })} error={errors.email}
             disabled={disabled || mode === 'portal'}
             hint={mode === 'portal' ? 'The address your invitation was sent to - contact us to change it.' : undefined}
             autoComplete="email"
           />
-          <PhoneInput id="fl-phone" label="Phone number" required value={form.phone} onChange={(v) => patch({ phone: v })} defaultCountry={residence} error={errors.phone} disabled={disabled} />
+          <PhoneInput id="fl-phone" label="Phone number" value={form.phone} onChange={(v) => patch({ phone: v })} defaultCountry={residence} error={errors.phone} disabled={disabled} />
           <PhoneInput id="fl-alternate_phone" label="Alternate phone" value={form.alternate_phone} onChange={(v) => patch({ alternate_phone: v })} defaultCountry={residence} error={errors.alternate_phone} disabled={disabled} />
         </div>
       </FormSection>
       <FormSection title="Personal details">
         <div className={GRID}>
-          <TextInput id="fl-dob" label="Date of birth" type="date" required max={maxDob} value={form.date_of_birth} onChange={(v) => patch({ date_of_birth: v })} error={errors.date_of_birth} disabled={disabled} />
+          <TextInput id="fl-dob" label="Date of birth" type="date" max={maxDob} value={form.date_of_birth} onChange={(v) => patch({ date_of_birth: v })} error={errors.date_of_birth} disabled={disabled} />
           <SelectInput id="fl-gender" label="Gender" value={form.gender} onChange={(v) => patch({ gender: v })} options={choices?.genders || []} placeholder="Select (optional)" error={errors.gender} disabled={disabled} />
-          <CountrySelect id="fl-nationality" label="Nationality" required value={form.nationality} onChange={(name) => patch({ nationality: name })} error={errors.nationality} disabled={disabled} />
+          <CountrySelect id="fl-nationality" label="Nationality" value={form.nationality} onChange={(name) => patch({ nationality: name })} error={errors.nationality} disabled={disabled} />
         </div>
       </FormSection>
       {(w.canUploadPhoto || photoUrl) && (
@@ -274,9 +274,9 @@ const IdentityStep: React.FC<StepProps> = ({ w, choices, disabled, reveal }) => 
     <div className="space-y-4">
       <FormSection title="Residence" description="Where you live decides which documents and tax details we need.">
         <div className={GRID}>
-          <CountrySelect id="fl-residence" label="Country of residence" required value={form.country_of_residence} onChange={(name) => w.setResidence(name)} error={errors.country_of_residence} disabled={disabled} showDialCode={false} />
+          <CountrySelect id="fl-residence" label="Country of residence" value={form.country_of_residence} onChange={(name) => w.setResidence(name)} error={errors.country_of_residence} disabled={disabled} showDialCode={false} />
           <CountrySelect
-            id="fl-tax-residency" label="Tax residency" required value={form.tax_residency_country}
+            id="fl-tax-residency" label="Tax residency" value={form.tax_residency_country}
             onChange={(name) => patch({ tax_residency_country: name })} error={errors.tax_residency_country} disabled={disabled}
             hint="The country where you pay income tax - usually your country of residence."
           />
@@ -284,9 +284,9 @@ const IdentityStep: React.FC<StepProps> = ({ w, choices, disabled, reveal }) => 
       </FormSection>
       <FormSection title="Government photo ID">
         <div className={GRID}>
-          <SelectInput id="fl-id-type" label="ID document type" required value={form.id_document_type} onChange={(v) => patch({ id_document_type: v })} options={idOptions} placeholder="Select ID type" error={errors.id_document_type} disabled={disabled} />
+          <SelectInput id="fl-id-type" label="ID document type" value={form.id_document_type} onChange={(v) => patch({ id_document_type: v })} options={idOptions} placeholder="Select ID type" error={errors.id_document_type} disabled={disabled} />
           <TextInput
-            id="fl-id-number" label="ID document number" required={!record?.has_id_document_number}
+            id="fl-id-number" label="ID document number"
             value={form.id_document_number} onChange={(v) => patch({ id_document_number: v })} error={errors.id_document_number} disabled={disabled}
             placeholder={form.id_document_type === 'aadhaar_masked' ? 'XXXX XXXX 1234' : ''} autoComplete="off"
             hint={record?.has_id_document_number
@@ -295,7 +295,7 @@ const IdentityStep: React.FC<StepProps> = ({ w, choices, disabled, reveal }) => 
           />
         </div>
       </FormSection>
-      <FormSection title="Tax identification" description={india ? 'Residents of India must provide their PAN.' : taxRule.help || undefined}>
+      <FormSection title="Tax identification" description={india ? 'For residents of India this is the PAN.' : taxRule.help || undefined}>
         <div className={GRID}>
           <TextInput
             id="fl-tax-number" label={taxRule.label} required={taxRule.required && !bank?.has_tax_number} optional={!taxRule.required}
@@ -313,13 +313,12 @@ const IdentityStep: React.FC<StepProps> = ({ w, choices, disabled, reveal }) => 
 
 const AddressStep: React.FC<StepProps> = ({ w, disabled }) => {
   const { form, errors, patch, patchAddress } = w;
-  const tempStarted = !!(form.temp.line1.trim() || form.temp.city.trim() || form.temp.postal_code.trim());
   return (
     <div className="space-y-4">
       <FormSection title="Permanent address">
         <AddressFields
           idPrefix="fl-perm" value={form.permanent} onChange={(p) => patchAddress('permanent', p)} country={form.permanent_country}
-          onCountryChange={(name) => patch({ permanent_country: name })} errors={addressErrorsFor(errors, 'permanent')} required disabled={disabled}
+          onCountryChange={(name) => patch({ permanent_country: name })} errors={addressErrorsFor(errors, 'permanent')} disabled={disabled}
         />
         <label className="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
           <input
@@ -336,14 +335,14 @@ const AddressStep: React.FC<StepProps> = ({ w, disabled }) => {
         <FormSection title="Current address" description="Where you live now, if different.">
           <AddressFields
             idPrefix="fl-temp" value={form.temp} onChange={(p) => patchAddress('temp', p)} country={form.temp_country}
-            onCountryChange={(name) => patch({ temp_country: name })} errors={addressErrorsFor(errors, 'temp')} required={tempStarted} disabled={disabled}
+            onCountryChange={(name) => patch({ temp_country: name })} errors={addressErrorsFor(errors, 'temp')} disabled={disabled}
           />
         </FormSection>
       )}
       <FormSection title="Emergency contact" description="Optional - someone we can reach in an emergency.">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-x-6">
           <TextInput id="fl-ec-name" label="Name" optional value={form.emergency_contact_name} onChange={(v) => patch({ emergency_contact_name: v })} disabled={disabled} />
-          <PhoneInput id="fl-ec-phone" label="Phone" value={form.emergency_contact_phone} onChange={(v) => patch({ emergency_contact_phone: v })} defaultCountry={form.country_of_residence || form.permanent_country} error={errors.emergency_contact_phone} disabled={disabled} required={!!form.emergency_contact_name.trim()} />
+          <PhoneInput id="fl-ec-phone" label="Phone" value={form.emergency_contact_phone} onChange={(v) => patch({ emergency_contact_phone: v })} defaultCountry={form.country_of_residence || form.permanent_country} error={errors.emergency_contact_phone} disabled={disabled} />
           <TextInput id="fl-ec-rel" label="Relationship" optional value={form.emergency_contact_relationship} onChange={(v) => patch({ emergency_contact_relationship: v })} disabled={disabled} />
         </div>
       </FormSection>
@@ -388,10 +387,10 @@ const ProfessionalStep: React.FC<StepProps> = ({ w, choices, disabled }) => {
     <div className="space-y-4">
       <FormSection title="Role & skills">
         <div className={GRID}>
-          <TextInput id="fl-title" label="Professional title" required value={form.professional_title} onChange={(v) => patch({ professional_title: v })} error={errors.professional_title} disabled={disabled} placeholder="e.g. Senior React Developer" />
+          <TextInput id="fl-title" label="Professional title" value={form.professional_title} onChange={(v) => patch({ professional_title: v })} error={errors.professional_title} disabled={disabled} placeholder="e.g. Senior React Developer" />
           <TextInput id="fl-years" label="Years of experience" optional type="number" min={0} max={70} inputMode="numeric" value={form.years_of_experience} onChange={(v) => patch({ years_of_experience: v })} error={errors.years_of_experience} disabled={disabled} />
         </div>
-        <FieldShell label="Skills" required error={errors.skills}>
+        <FieldShell label="Skills" error={errors.skills}>
           <SkillsInput value={form.skills} onChange={(v) => patch({ skills: v })} disabled={disabled} />
         </FieldShell>
         <div className={GRID}>
@@ -401,7 +400,7 @@ const ProfessionalStep: React.FC<StepProps> = ({ w, choices, disabled }) => {
       </FormSection>
       <FormSection title="Availability">
         <div className={GRID}>
-          <SelectInput id="fl-availability" label="Availability" required value={form.availability} onChange={(v) => patch({ availability: v })} options={choices?.availabilities || []} error={errors.availability} disabled={disabled} />
+          <SelectInput id="fl-availability" label="Availability" value={form.availability} onChange={(v) => patch({ availability: v })} options={choices?.availabilities || []} error={errors.availability} disabled={disabled} />
           <TextInput id="fl-start" label="Preferred start date" optional type="date" value={form.preferred_start_date} onChange={(v) => patch({ preferred_start_date: v })} error={errors.preferred_start_date} disabled={disabled} />
           <TextInput id="fl-until" label="Available until" optional type="date" min={form.preferred_start_date || undefined} value={form.available_until} onChange={(v) => patch({ available_until: v })} error={errors.available_until} disabled={disabled} />
           <TextInput id="fl-notice" label="Notice period (days)" optional type="number" min={0} max={365} value={form.notice_period_days} onChange={(v) => patch({ notice_period_days: v })} error={errors.notice_period_days} disabled={disabled} />

@@ -13,10 +13,16 @@ call these functions, so the frontend (which renders ``required_documents`` and 
 KYC country
 -----------
 The "KYC country" is the tax residency country, falling back to the country of residence
-and then the permanent-address country. India (or an unknown country - a residence is
-required before submission) uses the India rules: PAN, a masked-Aadhaar / passport /
-driving-licence photo ID. Everyone else provides a passport and either Form W-8BEN
-(W-9 for US persons) or a tax residency certificate.
+and then the permanent-address country. India (or an unknown country) uses the India
+rules: PAN, a masked-Aadhaar / passport / driving-licence photo ID. Everyone else provides
+a passport and either Form W-8BEN (W-9 for US persons) or a tax residency certificate.
+
+Mandatory fields
+----------------
+Only the freelancer's first name is mandatory. Every other field and every KYC document
+is optional: a value that is entered is still checked for format, but nothing blank
+blocks submission (see ``FIELDS_MANDATORY`` / ``KYC_DOCUMENTS_MANDATORY``). The
+reviewer's own checks at approval (``approval_issues``) are unchanged.
 """
 from __future__ import annotations
 
@@ -39,6 +45,15 @@ STEP_LABELS = {
 }
 
 _UNSET = object()
+
+# Only the first name is mandatory: every other profile / identity / address / payout /
+# professional field is optional (values that are entered are still format-checked).
+# Set to True to enforce the per-field "required" rules in submission_issues() again.
+FIELDS_MANDATORY = False
+
+# KYC documents are collected but never mandatory: no slot blocks submission or approval.
+# Set to True to enforce the per-slot "required" rules in required_documents() again.
+KYC_DOCUMENTS_MANDATORY = False
 
 # --------------------------------------------------------------------------- #
 # Countries                                                                    #
@@ -69,10 +84,14 @@ def is_us_person(freelancer) -> bool:
 
 
 def tax_rule(freelancer) -> dict:
-    """The individual tax-ID rule for the KYC country (label, regex, example, required)."""
+    """The individual tax-ID rule for the KYC country (label, regex, example, required).
+    `required` is always False while FIELDS_MANDATORY is off."""
     if uses_india_rules(freelancer):
-        return {**countries.tax_config("IN")["individual"], "required": True}
-    return countries.tax_config(kyc_country_code(freelancer))["individual"]
+        rule = {**countries.tax_config("IN")["individual"], "required": True}
+    else:
+        rule = dict(countries.tax_config(kyc_country_code(freelancer))["individual"])
+    rule["required"] = bool(rule.get("required")) and FIELDS_MANDATORY
+    return rule
 
 
 # --------------------------------------------------------------------------- #
@@ -226,11 +245,15 @@ def _present(doc) -> bool:
 
 
 def _slot(key, label, required, *, tracks_expiry=False, help_text=""):
-    return {"key": key, "label": label, "required": required, "tracks_expiry": tracks_expiry, "help_text": help_text}
+    return {
+        "key": key, "label": label, "required": bool(required) and KYC_DOCUMENTS_MANDATORY,
+        "tracks_expiry": tracks_expiry, "help_text": help_text,
+    }
 
 
 def required_documents(freelancer, *, documents=None, bank=_UNSET) -> list:
-    """Document slots for this freelancer, in display order, with `required` resolved."""
+    """Document slots for this freelancer, in display order, with `required` resolved
+    (always False while KYC_DOCUMENTS_MANDATORY is off - every slot is optional)."""
     latest = latest_documents(_documents(freelancer, documents))
     bank = _bank(freelancer, bank)
     slots = []
@@ -288,18 +311,22 @@ def _blank(value) -> bool:
 
 
 def submission_issues(freelancer, *, bank=_UNSET, documents=None) -> list:
-    """Everything still missing (or malformed) before the onboarding can be submitted."""
+    """Everything still missing (or malformed) before the onboarding can be submitted.
+
+    Only the first name is mandatory; every other field is checked for format only when it
+    has a value (FIELDS_MANDATORY restores the old required rules)."""
     f = freelancer
     bank = _bank(f, bank)
     docs = _documents(f, documents)
     issues = []
+    mandatory = FIELDS_MANDATORY
 
-    def need(step, key, value, message):
-        if _blank(value):
+    def need(step, key, value, message, *, always=False):
+        if (always or mandatory) and _blank(value):
             issues.append(_issue(step, key, message))
 
-    # Basic information
-    need("basic", "first_name", f.first_name or f.full_name, "First name is required.")
+    # Basic information - the first name is the one mandatory field.
+    need("basic", "first_name", f.first_name or f.full_name, "First name is required.", always=True)
     need("basic", "email", f.email, "Email address is required.")
     need("basic", "phone", f.phone, "Phone number is required.")
     need("basic", "date_of_birth", f.date_of_birth, "Date of birth is required.")
@@ -318,23 +345,24 @@ def submission_issues(freelancer, *, bank=_UNSET, documents=None) -> list:
             "PAN is required for residents of India." if uses_india_rules(f) else f"{rule['label']} is required.",
         ))
 
-    # Address
+    # Address (always format-checked; complete only when fields are mandatory)
     _address_issues(issues, "permanent", f.permanent_country, f.permanent_address_line1, f.permanent_city,
-                    f.permanent_state, f.permanent_pincode, required=True)
-    # The current (temporary) address is optional - but once started it must be complete.
+                    f.permanent_state, f.permanent_pincode, required=mandatory)
+    # The current (temporary) address is optional - with mandatory fields, once started it must be complete.
     temp_started = any(not _blank(v) for v in (f.temp_address_line1, f.temp_city, f.temp_pincode))
-    if not f.temp_same_as_permanent and temp_started:
+    if not f.temp_same_as_permanent:
         _address_issues(issues, "temp", f.temp_country, f.temp_address_line1, f.temp_city,
-                        f.temp_state, f.temp_pincode, required=True)
-    if (f.emergency_contact_name or "").strip() and _blank(f.emergency_contact_phone):
+                        f.temp_state, f.temp_pincode, required=mandatory and temp_started)
+    if mandatory and (f.emergency_contact_name or "").strip() and _blank(f.emergency_contact_phone):
         issues.append(_issue("address", "emergency_contact_phone", "Add a phone number for the emergency contact."))
 
     # Banking
     method = bank.payment_method if bank is not None else ""
     if not method:
-        issues.append(_issue("banking", "payment_method", "Choose how you would like to be paid."))
+        if mandatory:
+            issues.append(_issue("banking", "payment_method", "Choose how you would like to be paid."))
     elif method == "bank_transfer":
-        if _blank(bank.bank_country):
+        if mandatory and _blank(bank.bank_country):
             issues.append(_issue("banking", "bank_country", "Bank country is required."))
         found = countries.validate_bank_details(
             {
@@ -342,7 +370,7 @@ def submission_issues(freelancer, *, bank=_UNSET, documents=None) -> list:
                 "ifsc_code": bank.ifsc_code, "routing_code": bank.routing_code, "swift_code": bank.swift_code,
                 "iban": bank.iban, "bank_name": bank.bank_name,
             },
-            bank.bank_country or f.residence_country, partial=False,
+            bank.bank_country or f.residence_country, partial=not mandatory,
         )
         for key, message in found.items():
             issues.append(_issue("banking", key, message))

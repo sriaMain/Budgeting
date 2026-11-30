@@ -21,7 +21,7 @@ export const ReviewStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
     };
     return {
       ...validateBasic(values, ctx), ...validateKyc(values, ctx), ...validateAddress(values, ctx),
-      ...validateBank(values, ctx), ...validateCommercial(values, ctx),
+      ...validateBank(values, ctx), ...validateCommercial(values),
     };
   }, [values, internal, countries, countryConfig, taxConfig, bankConfig, indian, hasSavedAccount, documents]);
 
@@ -83,11 +83,14 @@ export const ReviewStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
         title="KYC Documents"
         issues={docIssues}
         onEdit={() => wiz.goTo('documents')}
-        rows={wiz.docStatus.map(({ rule, state }) => ({
-          label: rule.label,
-          value: { verified: 'Verified', present: 'Uploaded - awaiting verification', missing: '', rejected: 'Rejected', expired: 'Expired' }[state],
-          missing: state === 'missing',
-        }))}
+        rows={wiz.docStatus.length
+          ? wiz.docStatus.map(({ rule, state }) => ({
+              label: rule.label,
+              value: { verified: 'Verified', present: 'Uploaded - awaiting verification', missing: '', rejected: 'Rejected', expired: 'Expired' }[state],
+              missing: state === 'missing',
+            }))
+          // No required documents - every document is optional.
+          : [{ label: 'Uploaded documents', value: documents.length ? `${documents.length} (optional)` : 'None (optional)' }]}
       />
 
       {internal && <VendorApprovalStep wiz={wiz} />}

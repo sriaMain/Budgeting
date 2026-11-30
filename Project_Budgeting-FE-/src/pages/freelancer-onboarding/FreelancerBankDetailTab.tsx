@@ -62,7 +62,7 @@ export const FreelancerPaymentFields: React.FC<PaymentFieldsProps> = ({
   return (
     <div className="space-y-2">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
-        <FieldShell label="Payment method" htmlFor={`${idPrefix}-payment_method`} required error={errors.payment_method}>
+        <FieldShell label="Payment method" htmlFor={`${idPrefix}-payment_method`} error={errors.payment_method}>
           <select
             id={`${idPrefix}-payment_method`}
             value={method}
@@ -98,6 +98,7 @@ export const FreelancerPaymentFields: React.FC<PaymentFieldsProps> = ({
           maskedAccountNumber={maskedAccountNumber || undefined}
           onRevealAccountNumber={onRevealAccountNumber}
           verificationStatus={verificationStatus}
+          optional
         />
       )}
       {method === 'bank_transfer' && verificationStatus === 'rejected' && verificationRemarks && (
@@ -106,7 +107,7 @@ export const FreelancerPaymentFields: React.FC<PaymentFieldsProps> = ({
 
       {identifier && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
-          <FieldShell label={identifier.label} htmlFor={`${idPrefix}-${identifier.field}`} required error={errors[identifier.field]} hint={identifier.hint}>
+          <FieldShell label={identifier.label} htmlFor={`${idPrefix}-${identifier.field}`} error={errors[identifier.field]} hint={identifier.hint}>
             <input
               id={`${idPrefix}-${identifier.field}`}
               type={identifier.type}

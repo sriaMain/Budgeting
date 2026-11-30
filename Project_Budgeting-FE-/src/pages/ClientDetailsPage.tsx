@@ -3,7 +3,6 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import { MapPin, Phone, Building2, Edit3, X, Mail } from "lucide-react";
-import { AddPOCModal } from "../components/AddPOCModal";
 import { StatusBadge } from "../components/StatusBadge";
 import { ClientDocumentsSection } from "../components/ClientDocumentsSection";
 import { ApprovalSummaryPanel } from "../components/ApprovalSummaryPanel";
@@ -40,7 +39,9 @@ interface ClientDetailsProps {
   client: Client;
   pocs: POC[];
   userRole: UserRole;
-  onAddPOC: (poc: POC) => void;
+  /** Add POC (no argument) or edit a contact: opens the client onboarding form's Basic Information
+   * with the Points of Contact form open. */
+  onOpenContacts: (poc?: POC) => void;
   onEdit: () => void;
   onBack: () => void;
   /** Called whenever this page changes the client (approval, change requests, documents) so the
@@ -55,12 +56,10 @@ const Field: React.FC<{ label: string; value?: React.ReactNode }> = ({ label, va
   </div>
 );
 
-export function ClientDetailsPage({ client, pocs, userRole, onAddPOC, onEdit, onBack, onClientUpdated }: ClientDetailsProps) {
+export function ClientDetailsPage({ client, pocs, userRole, onOpenContacts, onEdit, onBack, onClientUpdated }: ClientDetailsProps) {
   const navigate = useNavigate();
-  const [isPOCModalOpen, setIsPOCModalOpen] = useState(false);
   const [selectedPOC, setSelectedPOC] = useState<POC | null>(null);
   const [isDetailsModalOpen, setIsDetailsModalOpen] = useState(false);
-  const [editingPOC, setEditingPOC] = useState<POC | null>(null);
 
   const { can } = useClientPermissions(userRole);
   const perms = clientRecordPermissions(can, client);
@@ -148,18 +147,12 @@ export function ClientDetailsPage({ client, pocs, userRole, onAddPOC, onEdit, on
 
   const handleEditPOC = (poc: POC, e: React.MouseEvent) => {
     e.stopPropagation(); // Prevent triggering the card click
-    setEditingPOC(poc);
-    setIsPOCModalOpen(true);
+    onOpenContacts(poc);
   };
 
   const handleCloseDetailsModal = () => {
     setIsDetailsModalOpen(false);
     setSelectedPOC(null);
-  };
-
-  const handleClosePOCModal = () => {
-    setIsPOCModalOpen(false);
-    setEditingPOC(null);
   };
 
   const jurisdiction = client.jurisdiction ?? computeJurisdiction(client.country);
@@ -268,7 +261,7 @@ export function ClientDetailsPage({ client, pocs, userRole, onAddPOC, onEdit, on
             <h3 className="font-bold text-gray-900 text-sm dark:text-white">Points of Contact</h3>
             {canEdit && (
               <button
-                onClick={() => setIsPOCModalOpen(true)}
+                onClick={() => onOpenContacts()}
                 className="bg-blue-600 hover:bg-blue-700 text-white text-xs px-3 py-1 rounded-md font-semibold transition-colors"
               >
                 Add POC
@@ -443,17 +436,6 @@ export function ClientDetailsPage({ client, pocs, userRole, onAddPOC, onEdit, on
           </div>
         )}
       </div>
-
-      {isPOCModalOpen && (
-        <AddPOCModal
-          companyId={client.id}
-          companyName={client.company_name}
-          defaultCountry={client.country}
-          poc={editingPOC || undefined}
-          onSave={onAddPOC}
-          onClose={handleClosePOCModal}
-        />
-      )}
 
       {isDetailsModalOpen && selectedPOC && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4 dark:bg-black/60">

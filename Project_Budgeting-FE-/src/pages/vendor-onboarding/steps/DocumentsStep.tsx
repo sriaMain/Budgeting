@@ -2,12 +2,20 @@ import React from 'react';
 import { AlertTriangle, CheckCircle2, FileStack } from 'lucide-react';
 import { DocumentList } from '../../../components/DocumentList';
 import { FormSection } from '../../../components/onboarding/OnboardingWizard';
-import { countKycDocuments, MAX_VENDOR_KYC_DOCUMENTS, type VendorDocumentGroup } from '../../../schemas/vendorOnboarding.schemas';
+import {
+  countKycDocuments, MAX_VENDOR_KYC_DOCUMENTS, VENDOR_DOCUMENTS_MANDATORY, type VendorDocumentGroup,
+} from '../../../schemas/vendorOnboarding.schemas';
 import type { VendorWizard } from '../components/useVendorWizard';
 
 const GROUPS: { key: VendorDocumentGroup; title: string; description: string }[] = [
   { key: 'kyc', title: 'Identity & registration documents', description: 'Tax and registration proofs for the details given in Identity & KYC.' },
-  { key: 'banking', title: 'Bank proof', description: 'One proof of the account is required - a reviewer checks it before the account is marked verified.' },
+  {
+    key: 'banking',
+    title: 'Bank proof',
+    description: VENDOR_DOCUMENTS_MANDATORY
+      ? 'One proof of the account is required - a reviewer checks it before the account is marked verified.'
+      : 'Optional - a proof of the account lets a reviewer check it before the account is marked verified.',
+  },
   { key: 'other', title: 'Contract & other documents', description: "Optional - these don't count toward the KYC document limit." },
 ];
 
@@ -29,14 +37,20 @@ export const DocumentsStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
   const kycCount = countKycDocuments(documents);
   const canUpload = editable && (!internal || permissions?.upload_documents !== false);
   const satisfied = docStatus.filter((d) => d.state === 'present' || d.state === 'verified').length;
-  const verified = docStatus.filter((d) => d.state === 'verified').length;
+  // No required documents (all optional): count what was uploaded instead.
+  const hasRequired = docStatus.length > 0;
+  const verified = hasRequired
+    ? docStatus.filter((d) => d.state === 'verified').length
+    : documents.filter((d) => d.status === 'verified').length;
 
   return (
     <div className="space-y-5">
       <section className="rounded-xl border border-gray-200 bg-white p-4 sm:p-5 dark:border-gray-800 dark:bg-gray-900">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-sm text-gray-700 dark:text-gray-200">
-            <strong className="font-semibold">{satisfied}</strong> of {docStatus.length} required documents provided
+            {hasRequired
+              ? <><strong className="font-semibold">{satisfied}</strong> of {docStatus.length} required documents provided</>
+              : <><strong className="font-semibold">{documents.length}</strong> uploaded - all documents are optional</>}
             <span className="text-gray-400"> · </span>
             <strong className="font-semibold text-green-700 dark:text-green-400">{verified}</strong> verified
           </p>
@@ -44,7 +58,7 @@ export const DocumentsStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
             <FileStack className="w-3.5 h-3.5" /> KYC documents: {kycCount} / {limit}
           </p>
         </div>
-        <ul className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5">
+        {hasRequired && <ul className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5">
           {docStatus.map(({ rule, state }) => (
             <li key={rule.key} className="flex items-start gap-2 text-xs">
               {state === 'verified' || state === 'present'
@@ -53,7 +67,7 @@ export const DocumentsStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
               <span className="text-gray-700 dark:text-gray-300">{rule.label}: <span className={STATE_TONE[state]}>{STATE_LABEL[state]}</span></span>
             </li>
           ))}
-        </ul>
+        </ul>}
         {errors['documents.required'] && (
           <p className="mt-3 text-sm text-red-600 dark:text-red-400" role="alert">{errors['documents.required']}</p>
         )}

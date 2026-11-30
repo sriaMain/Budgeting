@@ -2,7 +2,7 @@ import type { CountryConfig, CountrySummary } from '../../services/countries';
 import { findCountry } from '../../services/countries';
 import { addressErrors, EMPTY_ADDRESS, type AddressErrors, type AddressValue } from '../../components/onboarding/addressForm';
 import { applicableBankFields, bankErrors, EMPTY_BANK_VALUE, type BankErrors, type BankFormValue } from '../../components/onboarding/bankForm';
-import { EMAIL_REGEX, normalizeBankValue, validatePhoneValue, validateTaxId } from '../../utils/countryRules';
+import { EMAIL_REGEX, normalizeBankValue, validateTaxId } from '../../utils/countryRules';
 import { effectiveDocStatus } from '../../utils/documentStatus';
 import {
   BILLING_CURRENCIES,
@@ -211,11 +211,8 @@ export function changedPayload(form: ClientFormState, baseline: ClientFormState,
 /** Payload for creating a client: everything the user has filled in (blank / default values omitted). */
 export function createPayload(form: ClientFormState, bankConfig: CountryConfig | null | undefined) {
   const out = changedPayload(form, buildClientForm(), bankConfig);
-  // Required on create even when they equal the defaults.
+  // Always sent on create, even when they equal the defaults (only the legal name is required).
   out.company_name = form.company_name.trim();
-  out.email = form.email.trim();
-  out.mobile_number = form.phone;
-  out.country = form.country.trim();
   out.client_type = form.client_type;
   out.currency = form.currency;
   delete out.banking_verification_status;
@@ -331,22 +328,14 @@ export function validateStep(step: WizardStepKey, form: ClientFormState, ctx: Va
   const full = mode === 'full';
   const individual = form.client_type === 'individual';
 
+  // Only the legal name is mandatory; every other value is checked for format when entered.
   if (step === 'basic') {
-    if (full && !form.company_name.trim()) e.company_name = 'Legal name is required';
-    if (!form.country.trim()) {
-      if (full) e.country = 'Country is required';
-    } else if (ctx.countries.length && !findCountry(ctx.countries, form.country)) {
+    if (!form.company_name.trim()) e.company_name = 'Legal name is required';
+    if (form.country.trim() && ctx.countries.length && !findCountry(ctx.countries, form.country)) {
       e.country = 'Select the country from the list';
     }
-    if (full && !form.currency) e.currency = 'Select the billing currency';
-    const email = form.email.trim();
-    if (!email) {
-      if (full) e.email = 'Email is required';
-    } else if (!EMAIL_REGEX.test(email)) {
-      e.email = 'Enter a valid email address';
-    }
-    const phoneError = validatePhoneValue(form.phone, ctx.countries, form.country, full);
-    if (phoneError) e.mobile_number = phoneError;
+    // The client's own email / phone aren't on this form (points of contact carry them), so they
+    // aren't checked here - the server validates them whenever they are sent.
   }
 
   if (step === 'identity') {
@@ -360,16 +349,13 @@ export function validateStep(step: WizardStepKey, form: ClientFormState, ctx: Va
         else if (pan && PAN_REGEX.test(pan) && gstin.slice(2, 12) !== pan) e.gstin = "The GSTIN doesn't match the PAN (characters 3-12 of a GSTIN are the PAN)";
       }
     } else if (ctx.countryConfig) {
-      const taxError = validateTaxId(form.tax_id, ctx.countryConfig, individual ? 'individual' : 'business', full ? undefined : false);
+      const taxError = validateTaxId(form.tax_id, ctx.countryConfig, individual ? 'individual' : 'business', false);
       if (taxError) e.tax_id = taxError;
-    }
-    if (full && !individual && !form.authorised_signatory_name.trim()) {
-      e.authorised_signatory_name = 'Authorised signatory name is required';
     }
   }
 
   if (step === 'address') {
-    const found = addressErrors(form.address, ctx.countryConfig, { required: full });
+    const found = addressErrors(form.address, ctx.countryConfig, { required: false });
     Object.entries(found).forEach(([key, message]) => {
       if (message && ADDRESS_FIELD[key]) e[ADDRESS_FIELD[key]] = message;
     });
@@ -395,22 +381,12 @@ export function validateStep(step: WizardStepKey, form: ClientFormState, ctx: Va
   }
 
   if (step === 'commercials') {
-    if (full && !form.billing_contact.trim()) e.billing_contact = 'Billing contact is required';
     const billingEmail = form.billing_email.trim();
-    if (!billingEmail) {
-      if (full) e.billing_email = 'Billing email is required';
-    } else if (!EMAIL_REGEX.test(billingEmail)) {
-      e.billing_email = 'Enter a valid email address';
-    }
-    if (full && form.payment_terms === 'custom' && !form.custom_payment_terms.trim()) {
-      e.custom_payment_terms = 'Describe the custom payment terms';
-    }
+    if (billingEmail && !EMAIL_REGEX.test(billingEmail)) e.billing_email = 'Enter a valid email address';
     if (form.withholding_tax_applicable) {
       const raw = form.withholding_tax_percentage.trim();
       const pct = Number(raw);
-      if (!raw) {
-        if (full) e.withholding_tax_percentage = 'Withholding tax % is required when withholding tax applies';
-      } else if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+      if (raw && (!Number.isFinite(pct) || pct < 0 || pct > 100)) {
         e.withholding_tax_percentage = 'Enter a percentage between 0 and 100';
       }
     }

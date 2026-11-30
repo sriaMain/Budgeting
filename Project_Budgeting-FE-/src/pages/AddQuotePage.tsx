@@ -8,7 +8,6 @@ import { ArrowLeft, Plus, Trash2, GripVertical, ChevronDown, PackagePlus, ListPl
 import { useNavigate, useParams, useLocation, useSearchParams } from 'react-router-dom';
 import { Layout } from '../components/Layout';
 import { AddClientModal } from '../components/AddClientModal';
-import { AddPOCModal } from '../components/AddPOCModal';
 import ProductServiceDrawer from '../components/ProductServiceDrawer';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -150,7 +149,6 @@ export default function AddQuotePage() {
   // Quote currency as saved (edit mode); a new quote takes the backend default.
   const [currency, setCurrency] = useState('');
   const [isAddClientModalOpen, setIsAddClientModalOpen] = useState(false);
-  const [isAddPOCModalOpen, setIsAddPOCModalOpen] = useState(false);
   const [isAddServiceModalOpen, setIsAddServiceModalOpen] = useState(false);
   // What the "+" next to a line creates: follows that line's Group (service by default).
   const [quickAddKind, setQuickAddKind] = useState<CatalogKind>('service');
@@ -736,15 +734,6 @@ export default function AddQuotePage() {
   const projectTotalHours = Number(projectBudget?.billable_hours) || 0;
   const projectRemainingHours = parseHmsToHours(projectBudget?.remaining_billable_hours);
 
-  const handlePOCAdded = (newPOC: POC) => {
-    // Refresh clients to get the new POC in the list
-    fetchClients().then(() => {
-      // Auto-select the new POC
-      setQuoteDetails(prev => ({ ...prev, poc: newPOC.poc_name }));
-      setIsDirty(true);
-    });
-  };
-
   const pageTitle = projectId ? 'Edit Project' : quoteId ? 'Edit Quotation' : 'Create Quotation';
   const subtitle = projectId
     ? 'Update the project name, dates and client.'
@@ -917,31 +906,18 @@ export default function AddQuotePage() {
               </div>
               <div>
                 <label htmlFor="quote-poc" className={LABEL}>POC</label>
-                <div className="flex gap-2">
-                  <div className="min-w-0 flex-1">
-                    <SearchableSelect
-                      id="quote-poc"
-                      size="md"
-                      options={pocChoices}
-                      value={pocValue}
-                      onChange={(option) => handleDetailChange('poc', option?.label ?? '')}
-                      placeholder={!quoteDetails.client ? 'Select a client first' : pocChoices.length ? 'Search contacts' : 'No contacts yet, add one'}
-                      emptyMessage="No contacts match"
-                      disabled={!quoteDetails.client || isLoadingData || isConfirmedQuote}
-                      invalid={!!errors.poc}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsAddPOCModalOpen(true)}
-                    disabled={!quoteDetails.client || isConfirmedQuote}
-                    aria-label="Add new contact"
-                    title={quoteDetails.client ? 'Add new contact' : 'Select a client first'}
-                    className={`${ICON_BUTTON} h-10 w-10`}
-                  >
-                    <Plus size={18} />
-                  </button>
-                </div>
+                {/* Contacts are added in the client's onboarding form (Contacts > Clients). */}
+                <SearchableSelect
+                  id="quote-poc"
+                  size="md"
+                  options={pocChoices}
+                  value={pocValue}
+                  onChange={(option) => handleDetailChange('poc', option?.label ?? '')}
+                  placeholder={!quoteDetails.client ? 'Select a client first' : pocChoices.length ? 'Search contacts' : 'No contacts for this client'}
+                  emptyMessage="No contacts match"
+                  disabled={!quoteDetails.client || isLoadingData || isConfirmedQuote}
+                  invalid={!!errors.poc}
+                />
                 <FieldError id="quote-poc-error" message={errors.poc} />
               </div>
               {/* No status on create - a new quote is saved as Confirmed */}
@@ -1313,15 +1289,6 @@ export default function AddQuotePage() {
         onClose={() => setIsAddClientModalOpen(false)}
         onClientAdded={handleClientAdded}
       />
-
-      {isAddPOCModalOpen && selectedClient && (
-        <AddPOCModal
-          companyId={selectedClient.id}
-          companyName={selectedClient.company_name}
-          onSave={handlePOCAdded}
-          onClose={() => setIsAddPOCModalOpen(false)}
-        />
-      )}
 
       <ProductServiceDrawer
         isOpen={isAddServiceModalOpen}

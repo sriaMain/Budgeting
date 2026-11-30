@@ -25,7 +25,6 @@ export const AddressStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
           onChange={(change) => patch('address', change)}
           country={values.basic.country}
           errors={addressErrors}
-          required
           showDistrict={indian}
           showLandmark
           line1Label="Address line 1 (building, street)"

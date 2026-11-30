@@ -1,7 +1,8 @@
 """Vendor onboarding rules, progress and commercial summaries.
 
 `vendor_requirement_issues()` is the single source of truth for what a vendor still needs:
-submission (data + documents present and well-formed) and approval (everything verified).
+submission (a name, and every value entered well-formed) and approval (internal review done).
+Only the vendor's name is mandatory; every other field and document is optional.
 The submit validator, the approve endpoint, the onboarding wizard (admin drawer, full page and
 vendor portal), the step cards and the progress percentage all read it, so they can never
 disagree. Nothing here is stored.
@@ -63,6 +64,11 @@ PAYMENT_TERM_CHOICES = (
     ("due_on_receipt", "Due on Receipt"), ("net_15", "Net 15"), ("net_30", "Net 30"), ("net_45", "Net 45"),
     ("net_60", "Net 60"), ("net_90", "Net 90"), ("custom", "Custom"),
 )
+
+# KYC documents are collected but never mandatory: no document blocks submission or approval.
+# Set to True to enforce required_document_rules() again (the frontend mirrors this flag in
+# schemas/vendorOnboarding.schemas.ts - VENDOR_DOCUMENTS_MANDATORY).
+KYC_DOCUMENTS_MANDATORY = False
 
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 PAN_RE = re.compile(PAN_REGEX)
@@ -141,7 +147,10 @@ def bank_country_code(vendor, bank=None):
 
 def required_document_rules(vendor):
     """[{key, label, categories, group}] - one entry per required document; any of `categories`
-    satisfies it. `group` is the wizard group the slot is shown in ('kyc' or 'banking')."""
+    satisfies it. `group` is the wizard group the slot is shown in ('kyc' or 'banking').
+    Empty while KYC_DOCUMENTS_MANDATORY is off (every document is optional)."""
+    if not KYC_DOCUMENTS_MANDATORY:
+        return []
     profile = _related(vendor, "onboarding_profile")
     kyc = _related(vendor, "kyc")
     indian = vendor_is_indian(vendor)
@@ -195,7 +204,8 @@ def _phone_ok(value, country):
 
 def vendor_requirement_issues(vendor):
     """Everything outstanding, as [{key, step, stage, kind, message}]:
-    stage 'submission' = must be filled in / uploaded before submitting for review;
+    stage 'submission' = must be fixed before submitting for review - the name when it is blank,
+                         otherwise only values that were entered but are malformed;
     stage 'approval'   = must be verified by an internal reviewer before final approval.
     `key` is the form field the issue belongs to (or document_<category>)."""
     profile = _related(vendor, "onboarding_profile")
@@ -212,151 +222,81 @@ def vendor_requirement_issues(vendor):
         # kind "missing" = a label ("PAN"); "invalid" = a full sentence ("PAN format is invalid").
         issues.append({"key": key, "step": step, "stage": stage, "kind": kind, "message": message})
 
-    # --- Basic information ---
+    # --- Basic information (only the name is required; other values are checked when entered) ---
     if not (vendor.first_name or vendor.name or "").strip():
         need("first_name", "basic", "Legal name")
-    if not vendor.vendor_type:
-        need("vendor_type", "basic", "Vendor type")
-    if not vendor.email:
-        need("email", "basic", "Contact email")
-    elif not EMAIL_RE.match(vendor.email):
+    if vendor.email and not EMAIL_RE.match(vendor.email):
         need("email", "basic", "Contact email is not a valid email address", kind="invalid")
     if vendor.phone and not _phone_ok(vendor.phone, code):
         need("phone", "basic", "Phone number is not valid - include the country dialing code", kind="invalid")
-    if not profile or not profile.service_category:
-        need("service_category", "basic", "Service category")
     raw_country = (profile.country if profile else "") or ""
-    if not raw_country.strip():
-        need("country", "basic", "Country")
-    elif not country_rules.resolve_country(raw_country):
+    if raw_country.strip() and not country_rules.resolve_country(raw_country):
         need("country", "basic", "Country is not recognised - select it from the list", kind="invalid")
-    if not ((profile and profile.contact_person_name) or vendor.contact_person_name):
-        need("contact_person_name", "basic", "Contact person")
     if profile and profile.finance_manager_mobile and not _phone_ok(profile.finance_manager_mobile, code):
         need("finance_manager_mobile", "basic", "Finance manager mobile is not a valid phone number", kind="invalid")
 
-    # --- Identity & KYC ---
+    # --- Identity & KYC (all optional; identifiers are checked for format when entered) ---
     if indian:
         pan = (kyc.pan if kyc else "") or ""
-        if not pan:
-            need("pan", "kyc", "PAN")
-        elif not PAN_RE.match(pan):
-            need("pan", "kyc", "PAN format is invalid (e.g. ABCDE1234F)", kind="invalid")
-        else:
-            mismatch = pan_vendor_type_mismatch(pan, vendor.vendor_type)
-            if mismatch:
-                need("pan", "kyc", mismatch, kind="invalid")
-        if profile and profile.gst_registered:
-            if not profile.gstin:
-                need("gstin", "kyc", "GSTIN (GST registered)")
-            elif not GSTIN_RE.match(profile.gstin):
+        if pan:
+            if not PAN_RE.match(pan):
+                need("pan", "kyc", "PAN format is invalid (e.g. ABCDE1234F)", kind="invalid")
+            else:
+                mismatch = pan_vendor_type_mismatch(pan, vendor.vendor_type)
+                if mismatch:
+                    need("pan", "kyc", mismatch, kind="invalid")
+        if profile and profile.gst_registered and profile.gstin:
+            if not GSTIN_RE.match(profile.gstin):
                 need("gstin", "kyc", "GSTIN format is invalid (e.g. 22AAAAA0000A1Z5)", kind="invalid")
             elif PAN_RE.match(pan) and profile.gstin[2:12] != pan:
                 need("gstin", "kyc", "GSTIN does not match the PAN (characters 3-12 of a GSTIN are the PAN)", kind="invalid")
         if vendor.vendor_type in INCORPORATED_VENDOR_TYPES:
             label = "CIN" if vendor.vendor_type == "company" else "LLPIN / CIN"
             cin = (kyc.cin if kyc else "") or ""
-            if not cin and not (profile and profile.registration_number):
-                need("cin", "kyc", label)
-            elif cin and not cin_is_valid(cin, vendor.vendor_type):
+            if cin and not cin_is_valid(cin, vendor.vendor_type):
                 need("cin", "kyc", f"{label} format is invalid", kind="invalid")
-            if not (kyc and kyc.incorporation_date):
-                need("incorporation_date", "kyc", "Date of incorporation")
-        if kyc and kyc.tan:
-            if not TAN_RE.match(kyc.tan):
-                need("tan", "kyc", "TAN format is invalid (e.g. ABCD12345E)", kind="invalid")
-            if not kyc.tan_mobile:
-                need("tan_mobile", "kyc", "Mobile number linked to the TAN")
-        if profile and profile.msme_registered:
-            if not profile.udyam_number:
-                need("udyam_number", "kyc", "UDYAM registration number (MSME registered)")
-            elif not UDYAM_RE.match(profile.udyam_number):
-                need("udyam_number", "kyc", "UDYAM number format is invalid (e.g. UDYAM-MH-01-0000001)", kind="invalid")
-            if not profile.msme_category:
-                need("msme_category", "kyc", "MSME category")
+        if kyc and kyc.tan and not TAN_RE.match(kyc.tan):
+            need("tan", "kyc", "TAN format is invalid (e.g. ABCD12345E)", kind="invalid")
+        if profile and profile.msme_registered and profile.udyam_number and not UDYAM_RE.match(profile.udyam_number):
+            need("udyam_number", "kyc", "UDYAM number format is invalid (e.g. UDYAM-MH-01-0000001)", kind="invalid")
     else:
         residence = (kyc.country_of_tax_residence if kyc else "") or ""
         tax_country = country_rules.resolve_country(residence) or code
-        if not residence.strip():
-            need("country_of_tax_residence", "kyc", "Country of tax residence")
-        elif not country_rules.resolve_country(residence):
+        if residence.strip() and not country_rules.resolve_country(residence):
             need("country_of_tax_residence", "kyc", "Country of tax residence is not recognised", kind="invalid")
-        if tax_country:
-            rule = country_rules.tax_config(tax_country)[entity]
-            tax_id = (kyc.tax_id if kyc else "") or ""
-            if not tax_id:
-                if rule["required"]:
-                    need("tax_id", "kyc", rule["label"])
-            else:
-                message = country_rules.validate_tax_id(tax_id, tax_country, entity)
-                if message:
-                    need("tax_id", "kyc", message.rstrip("."), kind="invalid")
-        if entity == "business":
-            has_bo_doc = any(
-                d.category == "beneficial_ownership_proof" and document_counts_as_present(d.status, d.expiry_date)
-                for d in documents
-            )
-            if not ((kyc and (kyc.beneficial_ownership_details or "").strip()) or has_bo_doc):
-                need("beneficial_ownership_details", "kyc", "Beneficial ownership details (or a beneficial ownership document)")
+        tax_id = (kyc.tax_id if kyc else "") or ""
+        if tax_country and tax_id:
+            message = country_rules.validate_tax_id(tax_id, tax_country, entity)
+            if message:
+                need("tax_id", "kyc", message.rstrip("."), kind="invalid")
 
-    # --- Address ---
-    if not profile or not (profile.address_line1 or "").strip():
-        need("address_line1", "address", "Address line 1")
-    if not profile or not (profile.city or "").strip():
-        need("city", "address", "City / town")
-    if code:
-        postal = country_rules.postal_config(code)
-        pin = (profile.pin_code if profile else "") or ""
-        if postal["has_postal_code"]:
-            if not pin:
-                if postal["required"]:
-                    need("pin_code", "address", postal["label"])
-            else:
-                message = country_rules.validate_postal_code(pin, code)
-                if message:
-                    need("pin_code", "address", message.rstrip("."), kind="invalid")
+    # --- Address (optional; the postal code is checked for format when entered) ---
+    pin = (profile.pin_code if profile else "") or ""
+    if code and pin and country_rules.postal_config(code)["has_postal_code"]:
+        message = country_rules.validate_postal_code(pin, code)
+        if message:
+            need("pin_code", "address", message.rstrip("."), kind="invalid")
 
-    # --- Banking (rules of the bank's country; blank = the vendor's country) ---
+    # --- Banking (optional; rules of the bank's country - blank = the vendor's country) ---
     if bank and bank.bank_country and not country_rules.resolve_country(bank.bank_country):
         need("bank_country", "banking", "Bank country is not recognised - select it from the list", kind="invalid")
     bank_code = bank_country_code(vendor, bank)
-    if bank_code:
+    if bank_code and bank:
         data = {
-            key: (getattr(bank, key, "") or "") if bank else ""
+            key: getattr(bank, key, "") or ""
             for key in ("account_holder_name", "account_number", "ifsc_code", "routing_code", "swift_code", "iban", "bank_name")
         }
         data["_has_saved_account_number"] = bool(data["account_number"])
-        routing = country_rules.bank_config(bank_code).get("routing") or {}
-        labels = {
-            "account_holder_name": "Account holder name", "bank_name": "Bank name", "account_number": "Account number",
-            "ifsc_code": routing.get("label") or "IFSC code", "routing_code": routing.get("label") or "Bank routing code",
-            "swift_code": "SWIFT / BIC", "iban": "IBAN",
-        }
-        for field, message in country_rules.validate_bank_details(data, bank_code, partial=False).items():
-            if data.get(field):
-                need(field, "banking", message.rstrip("."), kind="invalid")
-            else:
-                need(field, "banking", labels.get(field, field.replace("_", " ").capitalize()))
+        # partial=True: nothing is required, only malformed values are reported.
+        for field, message in country_rules.validate_bank_details(data, bank_code, partial=True).items():
+            need(field, "banking", message.rstrip("."), kind="invalid")
 
-    # --- Commercial ---
-    if not proc or not proc.order_currency:
-        need("order_currency", "commercial", "Order currency")
-    if not proc or not proc.payment_terms:
-        need("payment_terms", "commercial", "Payment terms")
-    elif proc.payment_terms == "custom" and not proc.custom_payment_terms:
-        need("custom_payment_terms", "commercial", "Custom payment terms")
-    if not proc or not proc.billing_frequency:
-        need("billing_frequency", "commercial", "Billing frequency")
-    if not proc or not proc.contract_start_date:
-        need("contract_start_date", "commercial", "Contract start date")
-    if not proc or not proc.contract_end_date:
-        need("contract_end_date", "commercial", "Contract end date")
-    elif proc.contract_start_date and proc.contract_end_date < proc.contract_start_date:
+    # --- Commercial (optional) ---
+    if proc and proc.contract_start_date and proc.contract_end_date and proc.contract_end_date < proc.contract_start_date:
         need("contract_end_date", "commercial", "Contract end date must be on or after the start date", kind="invalid")
-    if proc and proc.withholding_tax_applicable and proc.withholding_tax_percentage is None:
-        need("withholding_tax_percentage", "commercial", "Withholding tax %")
 
-    # --- Documents: present (submission) and verified (approval) ---
+    # --- Documents: present (submission) and verified (approval) - only while
+    # KYC_DOCUMENTS_MANDATORY is on (required_document_rules() is empty otherwise) ---
     for rule in required_document_rules(vendor):
         docs = [d for d in documents if d.category in rule["categories"]]
         usable = [d for d in docs if document_counts_as_present(d.status, d.expiry_date)]

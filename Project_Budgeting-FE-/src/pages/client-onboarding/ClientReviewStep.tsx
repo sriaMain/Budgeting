@@ -49,6 +49,7 @@ import {
   type RiskRating,
   type SanctionsScreeningStatus,
   type TaxResidencyStatus,
+  type POC,
   type WizardStepKey,
 } from './clientTypes';
 
@@ -63,6 +64,8 @@ interface ClientReviewStepProps {
   slots: ClientDocumentSlot[];
   documents: ClientDocument[];
   tags: CompanyTag[];
+  /** The client's points of contact. */
+  pocs?: POC[];
   dirty: boolean;
   onEditStep: (step: WizardStepKey) => void;
   /** The client changed on the server (compliance review, change request ...). */
@@ -75,7 +78,7 @@ interface ClientReviewStepProps {
 const Yes = (v: boolean | undefined) => (v ? 'Yes' : 'No');
 
 export const ClientReviewStep: React.FC<ClientReviewStepProps> = ({
-  form, record, perms, countryConfig, bankConfig, stepIssues, slots, documents, tags, dirty, onEditStep, onRecordChange,
+  form, record, perms, countryConfig, bankConfig, stepIssues, slots, documents, tags, pocs = [], dirty, onEditStep, onRecordChange,
 }) => {
   const individual = form.client_type === 'individual';
   const indian = isIndianCountry(form.country);
@@ -90,11 +93,15 @@ export const ClientReviewStep: React.FC<ClientReviewStepProps> = ({
   const basicRows: ReviewRow[] = [
     { label: individual ? 'Full legal name' : 'Legal name', value: form.company_name, missing: missing(form.company_name, true), wide: true },
     { label: 'Client type', value: clientTypeLabel(form.client_type) },
-    { label: 'Country', value: form.country, missing: missing(form.country, true) },
+    { label: 'Country', value: form.country },
     { label: 'Billing currency', value: form.currency },
-    ...(!individual ? [{ label: 'Contact person', value: form.contact_person }] : []),
-    { label: 'Email', value: form.email, missing: missing(form.email, true) },
-    { label: 'Phone', value: form.phone, missing: missing(form.phone, true) },
+    ...(pocs.length
+      ? pocs.map((poc) => ({
+          label: `Point of contact - ${poc.poc_name}`,
+          value: [poc.designation, poc.poc_email, poc.poc_mobile].filter(Boolean).join(' · '),
+          wide: true,
+        }))
+      : [{ label: 'Points of contact', value: 'None added (optional)', wide: true }]),
     { label: 'Tags', value: tagNames },
   ];
 
@@ -104,22 +111,22 @@ export const ClientReviewStep: React.FC<ClientReviewStepProps> = ({
           { label: 'PAN', value: form.pan },
           { label: 'GSTIN', value: form.gstin },
         ]
-      : [{ label: taxRule?.label ?? 'Tax ID', value: form.tax_id, missing: missing(form.tax_id, !!taxRule?.required) }]),
+      : [{ label: taxRule?.label ?? 'Tax ID', value: form.tax_id }]),
     ...(!individual
       ? [
           { label: 'Registration number', value: form.registration_no },
-          { label: 'Authorised signatory', value: [form.authorised_signatory_name, form.authorised_signatory_role].filter(Boolean).join(' · '), missing: missing(form.authorised_signatory_name, true) },
+          { label: 'Authorised signatory', value: [form.authorised_signatory_name, form.authorised_signatory_role].filter(Boolean).join(' · ') },
         ]
       : []),
   ];
 
   const addressRows: ReviewRow[] = [
-    { label: 'Address', value: [form.address.line1, form.address.line2].filter(Boolean).join(', '), missing: missing(form.address.line1, true), wide: true },
-    { label: 'City', value: form.address.city, missing: missing(form.address.city, true) },
+    { label: 'Address', value: [form.address.line1, form.address.line2].filter(Boolean).join(', '), wide: true },
+    { label: 'City', value: form.address.city },
     { label: countryConfig?.address.state_label || 'State / region', value: form.address.state },
     ...(countryConfig?.address.postal.has_postal_code === false
       ? []
-      : [{ label: countryConfig?.address.postal.label || 'Postal code', value: form.address.postal_code, missing: missing(form.address.postal_code, !!countryConfig?.address.postal.required) }]),
+      : [{ label: countryConfig?.address.postal.label || 'Postal code', value: form.address.postal_code }]),
   ];
 
   const accountShown = form.bank.account_number
@@ -144,7 +151,7 @@ export const ClientReviewStep: React.FC<ClientReviewStepProps> = ({
     { label: 'Invoice requirements', value: invoiceRequirementsLabel(form.invoice_requirements) },
     { label: 'PO required', value: Yes(form.po_required) },
     { label: 'Withholding tax', value: form.withholding_tax_applicable ? `${form.withholding_tax_percentage || '?'}%` : 'No' },
-    { label: 'Billing contact', value: [form.billing_contact, form.billing_email].filter(Boolean).join(' · '), missing: !form.billing_contact.trim() || !form.billing_email.trim() },
+    { label: 'Billing contact', value: [form.billing_contact, form.billing_email].filter(Boolean).join(' · ') },
   ];
 
   const documentRows: ReviewRow[] = slots
@@ -168,7 +175,7 @@ export const ClientReviewStep: React.FC<ClientReviewStepProps> = ({
       <ReviewSection title="Commercials" rows={commercialRows} issues={stepIssues.commercials} onEdit={() => onEditStep('commercials')} />
       <ReviewSection
         title="KYC Documents"
-        rows={documentRows.length ? documentRows : [{ label: 'Documents', value: record ? 'None required yet' : 'Save the client first', wide: true }]}
+        rows={documentRows.length ? documentRows : [{ label: 'Documents', value: record ? 'None uploaded (optional)' : 'Save the client first', wide: true }]}
         issues={stepIssues.documents}
         onEdit={() => onEditStep('documents')}
       />
@@ -201,7 +208,7 @@ const StatusPanel: React.FC<{ record?: Client; dirty: boolean; perms: ClientReco
   } else if (status === 'enhanced_review' || status === 'review_due') {
     text = `Flagged for ${kycStatusLabel(status).toLowerCase()} by compliance. Bring the details up to date and submit again.`;
   } else {
-    text = 'Draft - complete every step and upload the required documents, then submit for approval.';
+    text = 'Draft - only the legal name is required. Fill in what you have, then submit for approval.';
   }
   return (
     <div className="rounded-xl border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900">

@@ -104,7 +104,8 @@ class Freelancer(models.Model):
     first_name = models.CharField(max_length=100, blank=True, default="")
     middle_name = models.CharField(max_length=100, blank=True, default="")
     last_name = models.CharField(max_length=100, blank=True, default="")
-    email = models.EmailField()
+    # Optional (only the first name is mandatory); needed only to email the onboarding link.
+    email = models.EmailField(blank=True)
     phone = models.CharField(max_length=20, blank=True)
     alternate_phone = models.CharField(max_length=20, blank=True)
     date_of_birth = models.DateField(null=True, blank=True)

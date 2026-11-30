@@ -86,12 +86,11 @@ function AddClientForm({ onClose, onClientAdded }: Omit<AddClientModalProps, "is
 
   const validate = () => {
     const found: Record<string, string> = {};
+    // Only the legal name is required; anything else entered is checked for format.
     if (!companyName.trim()) found.company_name = "Legal name is required";
-    if (!country.trim()) found.country = "Country is required";
-    else if (countries.length && !findCountry(countries, country)) found.country = "Select the country from the list";
-    if (!email.trim()) found.email = "Email is required";
-    else if (!EMAIL_REGEX.test(email.trim())) found.email = "Enter a valid email address";
-    const phoneError = validatePhoneValue(phone, countries, country, true);
+    if (country.trim() && countries.length && !findCountry(countries, country)) found.country = "Select the country from the list";
+    if (email.trim() && !EMAIL_REGEX.test(email.trim())) found.email = "Enter a valid email address";
+    const phoneError = validatePhoneValue(phone, countries, country, false);
     if (phoneError) found.mobile_number = phoneError;
     if (indian && gstin && !GSTIN_REGEX.test(gstin)) found.gstin = "Enter a valid 15-character GSTIN";
     const addr = addressErrors(address, config, { required: false });
@@ -180,7 +179,7 @@ function AddClientForm({ onClose, onClientAdded }: Omit<AddClientModalProps, "is
                   <div className="md:col-span-2">
                     {text("add-client-name", "Legal name", companyName, (v) => { setCompanyName(v); clear("company_name"); }, { required: true, placeholder: "Registered name of the client", error: errors.company_name })}
                   </div>
-                  <FieldShell label="Client type" htmlFor="add-client-type" required>
+                  <FieldShell label="Client type" htmlFor="add-client-type">
                     <select id="add-client-type" value={clientType} onChange={(e) => setClientType(e.target.value as ClientType)} className={INPUT_CLASS}>
                       {CLIENT_TYPE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
                     </select>
@@ -188,7 +187,6 @@ function AddClientForm({ onClose, onClientAdded }: Omit<AddClientModalProps, "is
                   <CountrySelect
                     id="add-client-country"
                     label="Country"
-                    required
                     value={country}
                     onChange={(name) => {
                       const previous = country;
@@ -200,18 +198,17 @@ function AddClientForm({ onClose, onClientAdded }: Omit<AddClientModalProps, "is
                     showCurrency
                   />
                   <div>
-                    <FieldShell label="Billing currency" htmlFor="add-client-currency" required error={errors.currency}>
+                    <FieldShell label="Billing currency" htmlFor="add-client-currency" error={errors.currency}>
                       <select id="add-client-currency" value={currency} onChange={(e) => setCurrency(e.target.value as ClientCurrency)} className={INPUT_CLASS}>
                         {BILLING_CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
                       </select>
                     </FieldShell>
                     {currencySync.notice}
                   </div>
-                  {text("add-client-email", "Email", email, (v) => { setEmail(v); clear("email"); }, { required: true, type: "email", placeholder: "contact@client.com", error: errors.email })}
+                  {text("add-client-email", "Email", email, (v) => { setEmail(v); clear("email"); }, { type: "email", placeholder: "contact@client.com", error: errors.email })}
                   <PhoneInput
                     id="add-client-phone"
                     label="Phone"
-                    required
                     value={phone}
                     onChange={(v) => { setPhone(v); clear("mobile_number"); }}
                     defaultCountry={country}

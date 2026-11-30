@@ -553,7 +553,11 @@ class VendorSerializer(serializers.ModelSerializer):
         )
         read_only_fields = ("status", "vendor_reference_no", "submitted_at", "approved_at", "created_at", "updated_at")
         # Uniqueness is checked in validate() (also when the name is built from the name parts).
-        extra_kwargs = {"name": {"required": False, "validators": []}}
+        # Only the name is required; the vendor type can be filled in later during onboarding.
+        extra_kwargs = {
+            "name": {"required": False, "validators": []},
+            "vendor_type": {"required": False, "allow_blank": True},
+        }
 
     def validate(self, attrs):
         from core.onboarding_validation import clean_phone

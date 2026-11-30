@@ -16,12 +16,13 @@ export const BankingStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
   return (
     <div className="space-y-5">
       <fieldset disabled={!editable} className="min-w-0">
-        <FormSection title="Bank account" description="Payments are made only to this account. Account numbers are stored masked.">
+        <FormSection title="Bank account" description="Optional. Payments are made only to this account. Account numbers are stored masked.">
           <BankDetailsFields
             idPrefix="vw-bank"
             value={values.bank}
             onChange={(change) => patch('bank', change)}
             errors={bankErrors}
+            optional
             maskedAccountNumber={maskedAccountNumber}
             onRevealAccountNumber={internal && permissions?.view_unmasked_bank ? wiz.revealAccountNumber : undefined}
             verificationStatus={internal ? adminRecord?.review.bank_verification_status : undefined}

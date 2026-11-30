@@ -292,8 +292,8 @@ export function useVendorWizard(options: UseVendorWizardOptions) {
 
   /* ---------------- save ---------------- */
 
-  /** Validates (changed sections: malformed values only; `validateStep`: everything required) and
-   * saves every changed section in ONE request. Returns the stored record, or null. */
+  /** Validates (changed sections, plus the whole `validateStep` section: the name and malformed
+   * values) and saves every changed section in ONE request. Returns the stored record, or null. */
   const persist = async ({ validateStep }: { validateStep?: VendorWizardStepKey } = {}): Promise<VendorWizardRecord | null> => {
     if (!internal && !token) return null;
     const isNew = internal && !vendorId;
@@ -385,18 +385,19 @@ export function useVendorWizard(options: UseVendorWizardOptions) {
     if (await persist({ validateStep: step })) setStep(target);
   };
 
-  /** Full validation of every step + required documents, save, then submit for approval. */
+  /** Validation of every step (the name, plus the format of whatever was entered) and any
+   * required documents, save, then submit for approval. */
   const submit = async () => {
     if (!canSubmit) return;
     const configs = await loadConfigs();
     const full = validationContext('full', configs);
     const found: VendorFieldErrors = {
       ...validateBasic(values, full), ...validateKyc(values, full), ...validateAddress(values, full),
-      ...validateBank(values, full), ...validateCommercial(values, full),
+      ...validateBank(values, full), ...validateCommercial(values),
     };
     if (docProblems.length) found['documents.required'] = `Upload the required documents: ${docProblems.map((d) => d.rule.label).join(', ')}`;
     if (Object.keys(found).length) {
-      showErrors(found, 'Some required information is missing - the highlighted steps need attention.');
+      showErrors(found, 'Some information is missing or invalid - the highlighted steps need attention.');
       return;
     }
     const rec = await persist();

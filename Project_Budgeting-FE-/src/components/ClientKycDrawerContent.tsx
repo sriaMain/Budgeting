@@ -13,6 +13,7 @@ import type { BankFormValue } from './onboarding/bankForm';
 import { useCountries, useCountryConfig } from '../hooks/useCountries';
 import {
   createClient,
+  createCompanyTag,
   fetchClient,
   fetchCompanyTags,
   listClientDocuments,
@@ -41,7 +42,15 @@ import {
   type FieldErrors,
   type ValidationContext,
 } from '../pages/client-onboarding/clientForm';
-import { AddressStep, BankingStep, BasicStep, CommercialsStep, IdentityStep, type IdentityVerificationSummary } from '../pages/client-onboarding/ClientWizardSteps';
+import {
+  AddressStep,
+  BankingStep,
+  BasicStep,
+  CommercialsStep,
+  IdentityStep,
+  PointsOfContactSection,
+  type IdentityVerificationSummary,
+} from '../pages/client-onboarding/ClientWizardSteps';
 import { ClientReviewStep } from '../pages/client-onboarding/ClientReviewStep';
 import { clientRecordPermissions, useClientPermissions } from '../pages/client-onboarding/useClientPermissions';
 import {
@@ -53,6 +62,7 @@ import {
   type ClientDocument,
   type ClientDocumentSlot,
   type CompanyTag,
+  type POC,
   type UserRole,
   type WizardStepKey,
 } from '../pages/client-onboarding/clientTypes';
@@ -67,10 +77,16 @@ interface ClientKycDrawerProps {
   onClose: () => void;
   /** Any saved change (create, draft, submit, approval, compliance review) - keeps the caller's list in sync. */
   onClientChanged: (client: Client) => void;
+  /** Points of contact (any client's - the wizard shows the ones of the client being onboarded). */
+  pocs?: POC[];
+  /** A contact was added or edited in Basic Information - keeps the caller's list in sync. */
+  onPocSaved?: (poc: POC) => void;
+  /** Contact form to open in Basic Information's Points of Contact ('new', or a contact's id to edit it). */
+  initialPoc?: 'new' | number;
 }
 
 const STEPS: { key: WizardStepKey; title: string; description: string }[] = [
-  { key: 'basic', title: 'Basic Information', description: 'Legal name, type, country, currency and contact' },
+  { key: 'basic', title: 'Basic Information', description: 'Legal name, type, country, currency, points of contact and tags' },
   { key: 'identity', title: 'Identity & KYC', description: 'PAN / GSTIN or the country tax ID, registration and signatory' },
   { key: 'address', title: 'Address', description: 'Registered address' },
   { key: 'banking', title: 'Banking', description: 'Bank account, verified by a reviewer' },
@@ -97,14 +113,18 @@ function identityVerification(slots: ClientDocumentSlot[], documents: ClientDocu
 }
 
 /**
- * Client onboarding wizard in a drawer: Basic Information -> Identity & KYC -> Address -> Banking
- * -> Commercials -> KYC Documents -> Review & Submit. One form state for every step; Save draft
- * PATCHes only changed fields (only malformed values are rejected), Save & next validates the
- * step first, Submit validates everything and the server re-checks required fields and documents.
+ * Client onboarding wizard in a drawer: Basic Information (incl. points of contact and tags) ->
+ * Identity & KYC -> Address -> Banking -> Commercials -> KYC Documents -> Review & Submit. One form
+ * state for every step; Save draft PATCHes only changed fields (only malformed values are
+ * rejected), Save & next validates the step first, Submit validates everything and the server
+ * re-checks it. Points of contact and new ("Other") tags are saved through their own endpoints as
+ * they are added.
  */
 export const ClientKycDrawer: React.FC<ClientKycDrawerProps> = (props) => (props.isOpen ? <ClientKycWizard {...props} /> : null);
 
-const ClientKycWizard: React.FC<ClientKycDrawerProps> = ({ client, userRole, initialStep, onClose, onClientChanged }) => {
+const ClientKycWizard: React.FC<ClientKycDrawerProps> = ({
+  client, userRole, initialStep, onClose, onClientChanged, pocs = [], onPocSaved, initialPoc,
+}) => {
   const { countries } = useCountries();
   const { can } = useClientPermissions(userRole);
   const [record, setRecord] = useState<Client | undefined>(client);
@@ -119,8 +139,12 @@ const ClientKycWizard: React.FC<ClientKycDrawerProps> = ({ client, userRole, ini
   const [docsError, setDocsError] = useState<string | null>(null);
   const [tags, setTags] = useState<CompanyTag[]>([]);
   const [confirmClose, setConfirmClose] = useState(false);
+  // Contact form to open on arrival (details page "Add POC" / edit) - dropped once the user moves
+  // on, so coming back to Basic Information doesn't reopen it.
+  const [pocIntent, setPocIntent] = useState(initialPoc);
 
   const recordId = record?.id;
+  const clientPocs = recordId ? pocs.filter((p) => p.company === recordId) : [];
   const perms = clientRecordPermissions(can, record);
   const readOnly = !perms.edit;
   const bankingReadOnly = readOnly || !perms.edit_banking;
@@ -299,6 +323,7 @@ const ClientKycWizard: React.FC<ClientKycDrawerProps> = ({ client, userRole, ini
 
   const goTo = (key: WizardStepKey) => {
     setBanner(null);
+    setPocIntent(undefined);
     setStep(key);
   };
 
@@ -316,6 +341,46 @@ const ClientKycWizard: React.FC<ClientKycDrawerProps> = ({ client, userRole, ini
     const saved = await persist();
     setBusy(null);
     if (saved && !wasNew) toast.success('Draft saved');
+  };
+
+  /** "Add POC" on a client that isn't saved yet: saves it (only the legal name is needed) so the
+   * contact can be attached to it. Returns the client's id, or null when it couldn't be saved. */
+  const saveClientForContacts = async (): Promise<number | null> => {
+    if (record) return record.id;
+    setBanner(null);
+    const found = { ...validateAll(form, ctx, 'draft'), ...validateStep('basic', form, ctx, 'full') };
+    if (Object.keys(found).length) {
+      showErrors(found, 'Enter the legal name to save the client before adding a contact.');
+      return null;
+    }
+    setBusy('saving');
+    const saved = await persist();
+    setBusy(null);
+    return saved?.id ?? null;
+  };
+
+  /** "Other" tag: adds it to the shared tag list (or reuses a tag with the same name) and selects it.
+   * The selection is saved with the client on Save draft / Save & next. */
+  const createTag = async (name: string): Promise<boolean> => {
+    const select = (id: number) => {
+      setForm((f) => (f.tags.includes(id) ? f : { ...f, tags: [...f.tags, id] }));
+      clearErrors(['tags']);
+    };
+    const existing = tags.find((t) => t.name.trim().toLowerCase() === name.toLowerCase());
+    if (existing) {
+      select(existing.id);
+      return true;
+    }
+    try {
+      const created = await createCompanyTag(name);
+      setTags((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
+      select(created.id);
+      toast.success(`Tag "${created.name}" added`);
+      return true;
+    } catch (err) {
+      toast.error(readClientApiError(err, 'Could not save the tag.').message);
+      return false;
+    }
   };
 
   const handleNext = async () => {
@@ -492,6 +557,19 @@ const ClientKycWizard: React.FC<ClientKycDrawerProps> = ({ client, userRole, ini
               tags={tags}
               onCountryChange={changeCountry}
               currencyNotice={currency.notice}
+              onCreateTag={createTag}
+              contacts={
+                <PointsOfContactSection
+                  clientId={record?.id}
+                  companyName={record?.company_name ?? form.company_name}
+                  country={form.country}
+                  pocs={clientPocs}
+                  readOnly={readOnly}
+                  initialEdit={pocIntent}
+                  onSaved={(saved) => onPocSaved?.(saved)}
+                  onSaveClient={saveClientForContacts}
+                />
+              }
             />
           )}
           {step === 'identity' && (
@@ -560,6 +638,7 @@ const ClientKycWizard: React.FC<ClientKycDrawerProps> = ({ client, userRole, ini
               slots={slots}
               documents={docList}
               tags={tags}
+              pocs={clientPocs}
               dirty={dirty}
               onEditStep={goTo}
               onRecordChange={(updated) => refreshRecord(updated.id)}

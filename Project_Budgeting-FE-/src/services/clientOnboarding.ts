@@ -51,6 +51,9 @@ export function fetchClientPermissions(): Promise<ClientPermissionFlags> {
 
 export const fetchCompanyTags = () => axiosInstance.get<CompanyTag[]>('/company-tags/').then((r) => r.data);
 
+/** Adds a tag to the shared tag list (tag names are unique). */
+export const createCompanyTag = (name: string) => axiosInstance.post<CompanyTag>('/company-tags/', { name }).then((r) => r.data);
+
 export const listClientDocuments = (clientId: number) =>
   axiosInstance.get<ClientDocument[]>(`/client/${clientId}/documents/`).then((r) => r.data);
 

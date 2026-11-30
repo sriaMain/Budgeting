@@ -151,8 +151,8 @@ VendorOnboardingDraftSerializer = VendorIdentitySerializer
 
 
 class VendorRaiseRequestSerializer(serializers.ModelSerializer):
-    """'Raise Vendor Request' (invite) - the bare minimum needed to invite the vendor. Everything
-    else is filled in by the vendor through the secure link."""
+    """'Raise Vendor Request' (invite) - the bare minimum needed to invite the vendor (only the
+    name is required). Everything else is filled in by the vendor through the secure link."""
 
     class Meta:
         model = Vendor
@@ -160,7 +160,7 @@ class VendorRaiseRequestSerializer(serializers.ModelSerializer):
             "id", "name", "first_name", "middle_name", "last_name", "email", "phone", "vendor_type",
             "contact_person_name", "company_code", "plant", "internal_requester", "initial_comments",
         )
-        extra_kwargs = {"name": {"required": False, "validators": []}}
+        extra_kwargs = {"name": {"required": False, "validators": []}, "vendor_type": _BLANKABLE}
 
     def validate(self, attrs):
         errors = {}

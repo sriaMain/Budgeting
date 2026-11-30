@@ -51,20 +51,20 @@ export const CommercialStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
         <div className={GRID}>
           {text('contract_number', 'Contract number')}
           {text('po_number', 'PO number', { placeholder: 'Reference PO, if already issued' })}
-          {text('contract_start_date', 'Contract start date *', { type: 'date' })}
-          {text('contract_end_date', 'Contract end date *', { type: 'date', min: c.contract_start_date || undefined })}
+          {text('contract_start_date', 'Contract start date', { type: 'date' })}
+          {text('contract_end_date', 'Contract end date', { type: 'date', min: c.contract_start_date || undefined })}
         </div>
       </FormSection>
 
       <FormSection title="Commercial terms">
         <div className={GRID}>
           <div>
-            {select('order_currency', 'Order currency *', choices?.onboarding_currencies ?? [], 'Select currency')}
+            {select('order_currency', 'Order currency', choices?.onboarding_currencies ?? [], 'Select currency')}
             {wiz.currencyNotice}
           </div>
-          {select('payment_terms', 'Payment terms *', choices?.payment_terms ?? [], 'Select payment terms')}
-          {c.payment_terms === 'custom' && text('custom_payment_terms', 'Custom payment terms *', { placeholder: 'e.g. 50% advance, 50% on delivery' })}
-          {select('billing_frequency', 'Billing frequency *', choices?.billing_frequencies ?? [], 'Select billing frequency')}
+          {select('payment_terms', 'Payment terms', choices?.payment_terms ?? [], 'Select payment terms')}
+          {c.payment_terms === 'custom' && text('custom_payment_terms', 'Custom payment terms', { placeholder: 'e.g. 50% advance, 50% on delivery' })}
+          {select('billing_frequency', 'Billing frequency', choices?.billing_frequencies ?? [], 'Select billing frequency')}
           {text('service_rate', `Rate${c.order_currency ? ` (${c.order_currency})` : ''}`, { type: 'number', step: '0.01', min: 0, inputMode: 'decimal' })}
           {text('rate_unit', 'Rate unit', { placeholder: 'e.g. per hour, per month' })}
         </div>
@@ -73,7 +73,7 @@ export const CommercialStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
       <FormSection title="Tax / withholding">
         <div className="mb-4">{check('withholding_tax_applicable', 'Withholding tax applies')}</div>
         <div className={GRID}>
-          {c.withholding_tax_applicable && text('withholding_tax_percentage', 'Withholding tax % *', { type: 'number', step: '0.01', min: 0, max: 100 })}
+          {c.withholding_tax_applicable && text('withholding_tax_percentage', 'Withholding tax %', { type: 'number', step: '0.01', min: 0, max: 100 })}
           {text('tax_remarks', 'Tax remarks', { placeholder: 'e.g. TDS section, treaty rate' })}
         </div>
       </FormSection>

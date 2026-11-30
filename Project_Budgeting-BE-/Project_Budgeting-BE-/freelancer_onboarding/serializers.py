@@ -303,7 +303,8 @@ class FreelancerAdminWriteSerializer(_FreelancerWriteSerializer):
         fields = ADMIN_WRITABLE_FIELDS + ("status",)
         extra_kwargs = {
             "full_name": {"required": False},
-            "email": {"required": False},
+            # Optional - only the first name is mandatory (an email is needed only to send the link).
+            "email": {"required": False, "allow_blank": True},
             "status": {"required": False},
         }
 
@@ -325,14 +326,9 @@ class FreelancerAdminWriteSerializer(_FreelancerWriteSerializer):
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
-        if self.instance is None:
-            errors = {}
-            if not (attrs.get("full_name") or "").strip():
-                errors["first_name"] = "First name is required."
-            if not (attrs.get("email") or "").strip():
-                errors["email"] = "Email address is required."
-            if errors:
-                raise serializers.ValidationError(errors)
+        # The first name is the only mandatory field on create.
+        if self.instance is None and not (attrs.get("full_name") or "").strip():
+            raise serializers.ValidationError({"first_name": "First name is required."})
         return attrs
 
     def create(self, validated_data):

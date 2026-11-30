@@ -551,7 +551,10 @@ class FreelancerUnarchiveView(APIView):
 
     def post(self, request, pk):
         freelancer = get_object_or_404(Freelancer, pk=pk)
-        if Freelancer.objects.filter(email__iexact=freelancer.email, is_archived=False).exclude(pk=pk).exists():
+        # Email is optional: a blank email never clashes with another freelancer.
+        if freelancer.email and Freelancer.objects.filter(
+            email__iexact=freelancer.email, is_archived=False,
+        ).exclude(pk=pk).exists():
             return _error("Another active freelancer already uses this email address.", field="email")
         freelancer.is_archived = False
         freelancer.save(update_fields=["is_archived"])

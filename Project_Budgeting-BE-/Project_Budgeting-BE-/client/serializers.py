@@ -70,9 +70,9 @@ def _comparable(value):
 class CompanySerializer(serializers.ModelSerializer):
     """Client (Company) create / edit.
 
-    Drafts may be partial: on create only the Basic Information minimum (legal name, email,
-    phone, country) is required and every value sent is checked for format; required-ness of the
-    remaining KYC data is enforced by POST /client/<id>/submit/ (client/onboarding.py).
+    Only the legal name is mandatory (on create, and whenever it is sent). Every other field is
+    optional; any value sent is checked for format (client/onboarding.py applies the same rules
+    on POST /client/<id>/submit/).
     """
 
     tags = serializers.PrimaryKeyRelatedField(
@@ -82,8 +82,8 @@ class CompanySerializer(serializers.ModelSerializer):
     )
 
     # Write-only phone input: an E.164 value in `mobile_number` ("+919876543210"), or the legacy
-    # pair `country_code` ("+91") + national `mobile_number`. Required on create, and validated
-    # whenever either is sent.
+    # pair `country_code` ("+91") + national `mobile_number`. Optional; validated whenever a
+    # number is sent (a blank value clears it).
     country_code = serializers.CharField(write_only=True, required=False, allow_blank=True)
     mobile_number = serializers.CharField(write_only=True, required=False, allow_blank=True)
 
@@ -172,11 +172,11 @@ class CompanySerializer(serializers.ModelSerializer):
         extra_kwargs = {
             # Uniqueness is checked case-insensitively in validate() with a clear message.
             "company_name": {"validators": []},
-            "email": {"validators": []},
+            "email": {"validators": [], "required": False, "allow_blank": True},
             # PAN / GSTIN are upper-cased and checked per country in validate().
             "gstin": {"required": False, "validators": []},
             "pan": {"required": False, "validators": []},
-            "country": {"required": True},
+            "country": {"required": False},
             "state": {"required": False},
             "withholding_tax_percentage": {"min_value": Decimal("0"), "max_value": Decimal("100")},
             # Legacy single bank identifier - migration 0016 copied it into the new fields.
@@ -213,19 +213,15 @@ class CompanySerializer(serializers.ModelSerializer):
             if isinstance(attrs.get(field), str):
                 attrs[field] = attrs[field].strip().lower()
 
+        # The legal name is the only mandatory field.
         if instance is None or "company_name" in attrs:
             if not (attrs.get("company_name") or "").strip():
                 errors["company_name"] = "Legal name is required."
-        if instance is None or "email" in attrs:
-            if not attrs.get("email"):
-                errors["email"] = "Email is required."
 
         # Country (stored as the canonical display name)
         normalize_country_fields(attrs, "country", "bank_country")
         check_country(attrs, "country", errors)
         check_country(attrs, "bank_country", errors)
-        if (instance is None or "country" in attrs) and not (attrs.get("country") or "").strip():
-            errors["country"] = "Country is required."
         country = (self._value(attrs, "country") or "").strip()
         indian = not country or country_rules.is_india(country)
         client_type = self._value(attrs, "client_type", "company")
@@ -276,12 +272,12 @@ class CompanySerializer(serializers.ModelSerializer):
         code = (attrs.pop("country_code", None) or "").strip()
         raw = (attrs.get("mobile_number") or "").strip()
         if not sent:
-            if self.instance is None:
-                errors["mobile_number"] = "Phone number is required."
             return
         if not raw:
-            attrs.pop("mobile_number", None)
-            errors["mobile_number"] = "Phone number is required."
+            # Optional: a blank value clears the number (only a bare dialing code was sent if
+            # `mobile_number` itself is absent - nothing to store then).
+            if "mobile_number" in attrs:
+                attrs["mobile_number"] = ""
             return
         if not raw.startswith("+") and code:
             raw = "+" + re.sub(r"\D", "", code) + re.sub(r"\D", "", raw)
@@ -386,7 +382,8 @@ class PointOfContactSerializer(serializers.ModelSerializer):
     )
 
     # Write-only phone input: `input_mobile` as E.164 ("+919876543210"), or the legacy pair
-    # `country_code` ("+91") + national `input_mobile`. Required on create.
+    # `country_code` ("+91") + national `input_mobile`. Optional; validated when a number is sent
+    # (a blank value clears it).
     country_code = serializers.CharField(write_only=True, required=False, allow_blank=True)
     input_mobile = serializers.CharField(write_only=True, required=False, allow_blank=True)
 
@@ -413,25 +410,36 @@ class PointOfContactSerializer(serializers.ModelSerializer):
             "input_mobile",
             "poc_mobile",
         ]
+        # Only the first name is mandatory. The explicit kwargs also override the `required=True`
+        # DRF adds for the fields of the model's unique_together.
         extra_kwargs = {
             "company": {"write_only": True},
-            "salutation": {"required": True},
+            "salutation": {"required": False},
             "first_name": {"required": True},
-            "last_name": {"required": True},
+            "last_name": {"required": False, "allow_blank": True},
+            "designation": {"required": False, "allow_blank": True},
+            "poc_email": {"required": False, "allow_blank": True},
         }
 
     def validate(self, attrs):
         errors = {}
-        sent = "input_mobile" in attrs or "country_code" in attrs
+        mobile_sent = "input_mobile" in attrs
+        sent = mobile_sent or "country_code" in attrs
         code = (attrs.pop("country_code", None) or "").strip()
         raw = (attrs.pop("input_mobile", None) or "").strip()
         company = attrs.get("company") or getattr(self.instance, "company", None)
 
-        if not sent and self.instance is None:
-            errors["input_mobile"] = "Phone number is required."
-        elif sent:
+        for field in ("first_name", "middle_name", "last_name", "designation"):
+            if isinstance(attrs.get(field), str):
+                attrs[field] = attrs[field].strip()
+        if (self.instance is None or "first_name" in attrs) and not attrs.get("first_name"):
+            errors["first_name"] = "First name is required."
+
+        if sent:
             if not raw:
-                errors["input_mobile"] = "Phone number is required."
+                # Optional: a blank `input_mobile` clears the number (a bare dialing code changes nothing).
+                if mobile_sent:
+                    attrs["poc_mobile"] = ""
             else:
                 if not raw.startswith("+") and code:
                     raw = "+" + re.sub(r"\D", "", code) + re.sub(r"\D", "", raw)

@@ -12,8 +12,8 @@ import { effectiveDocStatus, todayIso } from "../utils/documentStatus";
  * stays the authority - it re-validates every save and the submission).
  *
  * Validators are country-config aware: they take the loaded CountryConfig of the vendor's
- * country, its country of tax residence and its bank's country. 'draft' mode only rejects
- * malformed values; 'full' mode (Save & next, Submit) also enforces required fields.
+ * country, its country of tax residence and its bank's country. Only the vendor's name is
+ * required (in every mode); everything else is optional and only rejected when malformed.
  */
 
 export const PAN_REGEX = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
@@ -29,6 +29,9 @@ export const INDIVIDUAL_VENDOR_TYPES = ["freelancer", "proprietorship"];
 export const MAX_VENDOR_KYC_DOCUMENTS = 8;
 export const NON_KYC_DOCUMENT_CATEGORIES = ["contract_document", "other"];
 export const BANK_PROOF_CATEGORIES = ["bank_proof_cancelled_cheque", "bank_proof_bank_statement", "bank_proof_bank_certificate"];
+/** Mirrors KYC_DOCUMENTS_MANDATORY in vendor_onboarding/progress.py: while false, no document is
+ * required (every slot is optional and nothing blocks submission). */
+export const VENDOR_DOCUMENTS_MANDATORY: boolean = false;
 
 // A PAN's 4th character is the holder type; these vendor types must match it.
 const PAN_HOLDER_TYPES: Record<string, string> = { company: "C", llp: "F", partnership: "F", freelancer: "P", proprietorship: "P" };
@@ -227,6 +230,7 @@ const signatoryExempt = (vendorType: string) => INDIVIDUAL_VENDOR_TYPES.includes
 
 export function vendorDocumentRules(ctx: VendorDocumentRuleContext): VendorDocumentRule[] {
   const rules: VendorDocumentRule[] = [];
+  if (!VENDOR_DOCUMENTS_MANDATORY) return rules;
   const business = vendorEntity(ctx.vendorType) === "business";
   const rule = (label: string, categories: string[], group: VendorDocumentGroup = "kyc") => rules.push({ key: categories[0], label, categories, group });
   if (ctx.indian) {
@@ -252,7 +256,7 @@ export function vendorDocumentSlots(ctx: VendorDocumentRuleContext): VendorDocum
   const slots: VendorDocumentSlot[] = [];
   const business = vendorEntity(ctx.vendorType) === "business";
   const add = (key: string, label: string, required: boolean, group: VendorDocumentGroup, extra: Partial<VendorDocumentSlot> = {}) =>
-    slots.push({ key, label, required, group, ...extra });
+    slots.push({ key, label, required: required && VENDOR_DOCUMENTS_MANDATORY, group, ...extra });
 
   if (ctx.indian) {
     add("pan", "PAN Card", true, "kyc", { helpText: "PAN of the vendor (the proprietor's own PAN for a proprietorship)" });
@@ -334,7 +338,8 @@ export const countKycDocuments = (documents: { category: string; status?: string
 export type VendorFieldErrors = Record<string, string>;
 
 export interface VendorValidationContext {
-  /** 'draft' rejects malformed values only; 'full' also requires every mandatory field. */
+  /** 'draft' (changed sections) or 'full' (step / submit). Both reject malformed values only -
+   * the vendor's name is the one required field either way. */
   mode: "draft" | "full";
   /** Admin form (internal fields present). */
   internal: boolean;
@@ -363,17 +368,9 @@ function prefix(section: string, errors: Record<string, string | undefined>): Ve
 
 export function validateBasic(values: VendorFormValues, ctx: VendorValidationContext): VendorFieldErrors {
   const v = values.basic;
-  const full = ctx.mode === "full";
   const e: Record<string, string | undefined> = {};
-  // Every vendor needs a name, even a draft (Vendor.name is unique and required).
+  // The name is the only required field (Vendor.name is unique and required, even for a draft).
   if (isBlank(v.first_name)) e.first_name = "First name is required";
-  if (full) {
-    if (isBlank(v.vendor_type)) e.vendor_type = "Vendor type is required";
-    if (isBlank(v.service_category)) e.service_category = "Service category is required";
-    if (isBlank(v.country)) e.country = "Country is required";
-    if (isBlank(v.contact_person_name)) e.contact_person_name = "Contact person is required";
-    if (isBlank(v.email)) e.email = "Contact email is required";
-  }
   if (!isBlank(v.country) && ctx.countries.length && !findCountry(ctx.countries, v.country)) e.country = "Select the country from the list";
   if (!isBlank(v.email) && !EMAIL_REGEX.test(v.email.trim())) e.email = "Enter a valid email address";
   if (!isBlank(v.finance_manager_email) && !EMAIL_REGEX.test(v.finance_manager_email.trim())) e.finance_manager_email = "Enter a valid email address";
@@ -391,61 +388,42 @@ export function validateBasic(values: VendorFormValues, ctx: VendorValidationCon
 export function validateKyc(values: VendorFormValues, ctx: VendorValidationContext): VendorFieldErrors {
   const k = values.kyc;
   const vendorType = values.basic.vendor_type;
-  const full = ctx.mode === "full";
   const entity = vendorEntity(vendorType);
   const e: Record<string, string | undefined> = {};
+  // Every identifier is optional - each is checked for format only when entered.
   if (ctx.indian) {
     const pan = normalizeIdentifier(k.pan);
-    if (!pan) {
-      if (full) e.pan = "PAN is required";
-    } else if (!PAN_REGEX.test(pan)) {
+    if (pan && !PAN_REGEX.test(pan)) {
       e.pan = "Enter a valid PAN - 5 letters, 4 digits, 1 letter (e.g. ABCDE1234F)";
-    } else {
+    } else if (pan) {
       e.pan = panVendorTypeMismatch(pan, vendorType) || undefined;
     }
     if (k.gst_registered) {
       const gstin = normalizeIdentifier(k.gstin);
-      if (!gstin) {
-        if (full) e.gstin = "GSTIN is required when GST registered";
-      } else if (!GSTIN_REGEX.test(gstin)) {
+      if (gstin && !GSTIN_REGEX.test(gstin)) {
         e.gstin = "Enter a valid 15-character GSTIN (e.g. 22AAAAA0000A1Z5)";
-      } else if (PAN_REGEX.test(pan) && gstin.slice(2, 12) !== pan) {
+      } else if (gstin && PAN_REGEX.test(pan) && gstin.slice(2, 12) !== pan) {
         e.gstin = "This GSTIN doesn't match the PAN (characters 3-12 of a GSTIN are the PAN)";
       }
     }
     if (INCORPORATED_VENDOR_TYPES.includes(vendorType)) {
       const cin = normalizeIdentifier(k.cin);
-      const label = vendorType === "company" ? "CIN" : "LLPIN";
-      if (!cin) {
-        if (full && isBlank(k.registration_number)) e.cin = `${label} is required`;
-      } else if (vendorType === "company" ? !CIN_REGEX.test(cin) : !(LLPIN_REGEX.test(cin) || CIN_REGEX.test(cin))) {
+      if (cin && (vendorType === "company" ? !CIN_REGEX.test(cin) : !(LLPIN_REGEX.test(cin) || CIN_REGEX.test(cin)))) {
         e.cin = vendorType === "company" ? "Enter a valid 21-character CIN (e.g. U72900KA2015PTC082988)" : "Enter a valid LLPIN (e.g. AAB-1234) or CIN";
       }
-      if (full && isBlank(k.incorporation_date)) e.incorporation_date = "Date of incorporation is required";
     }
     const tan = normalizeIdentifier(k.tan);
     if (tan && !TAN_REGEX.test(tan)) e.tan = "Enter a valid TAN - 4 letters, 5 digits, 1 letter (e.g. ABCD12345E)";
-    if (tan && full && isBlank(k.tan_mobile)) e.tan_mobile = "The mobile number linked to the TAN is required";
     const tanMobile = validatePhoneValue(k.tan_mobile, ctx.countries, "IN", false);
     if (tanMobile) e.tan_mobile = tanMobile;
     if (k.msme_registered) {
       const udyam = normalizeIdentifier(k.udyam_number);
-      if (!udyam) {
-        if (full) e.udyam_number = "UDYAM number is required when MSME registered";
-      } else if (!UDYAM_REGEX.test(udyam)) {
-        e.udyam_number = "Enter a valid UDYAM number (e.g. UDYAM-MH-01-0000001)";
-      }
-      if (full && isBlank(k.msme_category)) e.msme_category = "MSME category is required when MSME registered";
+      if (udyam && !UDYAM_REGEX.test(udyam)) e.udyam_number = "Enter a valid UDYAM number (e.g. UDYAM-MH-01-0000001)";
     }
   } else {
-    if (full && isBlank(k.country_of_tax_residence)) e.country_of_tax_residence = "Country of tax residence is required";
     const taxConfig = ctx.taxConfig ?? ctx.countryConfig;
-    const taxError = validateTaxId(k.tax_id, taxConfig, entity, full ? undefined : false);
+    const taxError = validateTaxId(k.tax_id, taxConfig, entity, false);
     if (taxError) e.tax_id = taxError;
-    if (full && entity === "business" && isBlank(k.beneficial_ownership_details)) {
-      const hasBoDoc = ctx.documents.some((d) => d.category === "beneficial_ownership_proof" && documentCountsAsPresent(d));
-      if (!hasBoDoc) e.beneficial_ownership_details = "Describe the beneficial owners or upload a beneficial ownership document";
-    }
   }
   if (k.incorporation_date) {
     if (!isoDateRegex.test(k.incorporation_date)) e.incorporation_date = "Enter a valid date";
@@ -456,21 +434,17 @@ export function validateKyc(values: VendorFormValues, ctx: VendorValidationConte
 
 export function validateAddress(values: VendorFormValues, ctx: VendorValidationContext): VendorFieldErrors {
   const a = values.address;
-  const full = ctx.mode === "full";
   const e: Record<string, string | undefined> = {};
-  if (full) {
-    if (isBlank(a.line1)) e.line1 = "Address line 1 is required";
-    if (isBlank(a.city)) e.city = "City / town is required";
-  }
-  const postal = validatePostalCode(a.postal_code, ctx.countryConfig, full ? undefined : false);
+  // The address is optional; only the postal code's format is checked when entered.
+  const postal = validatePostalCode(a.postal_code, ctx.countryConfig, false);
   if (postal) e.postal_code = postal;
   return prefix("address", e);
 }
 
 export function validateBank(values: VendorFormValues, ctx: VendorValidationContext): VendorFieldErrors {
   const b = values.bank;
-  const full = ctx.mode === "full";
-  const errors = bankErrors(b, ctx.bankConfig, { partial: !full, hasSavedAccount: ctx.hasSavedAccount, requireCountry: true });
+  // Bank details are optional: partial = only values that were entered are checked.
+  const errors = bankErrors(b, ctx.bankConfig, { partial: true, hasSavedAccount: ctx.hasSavedAccount, requireCountry: false });
   if (!isBlank(b.bank_country) && ctx.countries.length && !findCountry(ctx.countries, b.bank_country)) errors.bank_country = "Select the bank's country from the list";
   return prefix("bank", errors as Record<string, string | undefined>);
 }
@@ -497,21 +471,12 @@ const commercialSchema = z
     }
   });
 
-export function validateCommercial(values: VendorFormValues, ctx: VendorValidationContext): VendorFieldErrors {
+export function validateCommercial(values: VendorFormValues): VendorFieldErrors {
   const c = values.commercial;
-  const full = ctx.mode === "full";
   const e: Record<string, string | undefined> = {};
+  // Commercial terms are optional; entered dates, rate and withholding % are checked for format.
   const parsed = commercialSchema.safeParse(c);
   if (!parsed.success) parsed.error.issues.forEach((i) => { e[String(i.path[0])] = i.message; });
-  if (full) {
-    if (isBlank(c.order_currency)) e.order_currency = e.order_currency || "Order currency is required";
-    if (isBlank(c.payment_terms)) e.payment_terms = "Payment terms are required";
-    if (c.payment_terms === "custom" && isBlank(c.custom_payment_terms)) e.custom_payment_terms = "Describe the custom payment terms";
-    if (isBlank(c.billing_frequency)) e.billing_frequency = "Billing frequency is required";
-    if (isBlank(c.contract_start_date)) e.contract_start_date = "Contract start date is required";
-    if (isBlank(c.contract_end_date)) e.contract_end_date = e.contract_end_date || "Contract end date is required";
-    if (c.withholding_tax_applicable && isBlank(c.withholding_tax_percentage)) e.withholding_tax_percentage = "Withholding tax % is required when withholding tax applies";
-  }
   return prefix("commercial", e);
 }
 

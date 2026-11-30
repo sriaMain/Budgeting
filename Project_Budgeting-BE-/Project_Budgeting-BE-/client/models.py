@@ -123,12 +123,14 @@ class Company(models.Model):
 
     # General Information
 
+    # Only the legal name is mandatory. Email and phone are optional, and unique only when
+    # entered (see Meta.constraints) so any number of clients can leave them blank.
     company_name = models.CharField(max_length=255, unique=True)
     mobile_number = PhoneNumberField(
-        unique=True,
+        blank=True,
         help_text="Enter mobile number with country code (e.g. +919876543210)"
     )
-    email = models.EmailField(unique=True)
+    email = models.EmailField(blank=True)
     # Primary contact person at the client (an individual client is their own contact).
     contact_person = models.CharField(max_length=150, blank=True)
     # Optional - not a mandatory field
@@ -249,6 +251,15 @@ class Company(models.Model):
 
     class Meta:
         ordering = ["company_name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["email"], condition=~models.Q(email=""), name="client_company_email_unique_when_set",
+            ),
+            models.UniqueConstraint(
+                fields=["mobile_number"], condition=~models.Q(mobile_number=""),
+                name="client_company_mobile_unique_when_set",
+            ),
+        ]
 
     def __str__(self):
         return self.company_name
@@ -333,18 +344,25 @@ class POC(models.Model):
     # Auto-derived from salutation/first/middle/last on save(); kept so
     # existing consumers that only display a POC's full name don't break.
     poc_name = models.CharField(max_length=150, blank=True, editable=False)
-    designation = models.CharField(max_length=100)
+    # Only the first name is mandatory (checked by the serializer); everything else is optional.
+    # The phone is unique only when entered (see Meta.constraints).
+    designation = models.CharField(max_length=100, blank=True)
     poc_mobile = PhoneNumberField(
-        unique=True,
+        blank=True,
         help_text="Enter mobile number with country code (e.g. +919876543210)"
     )
-    poc_email = models.EmailField()
+    poc_email = models.EmailField(blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         unique_together = ('company', 'first_name', 'last_name', 'poc_mobile', 'poc_email')
+        constraints = [
+            models.UniqueConstraint(
+                fields=["poc_mobile"], condition=~models.Q(poc_mobile=""), name="client_poc_mobile_unique_when_set",
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         self.poc_name = " ".join(

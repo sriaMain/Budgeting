@@ -231,8 +231,8 @@ class CompanyListCreateAPIView(APIView):
             )
 
     def post(self, request):
-        """Creates a draft client. Only the Basic Information minimum is required (legal name,
-        email, phone, country); everything else can follow step by step."""
+        """Creates a draft client. Only the legal name is required; everything else is optional
+        and can follow step by step."""
         serializer = CompanySerializer(data=request.data, context=_context(request))
         serializer.is_valid(raise_exception=True)
         changed = _changed_fields(None, serializer.validated_data)
@@ -909,8 +909,8 @@ class ClientSubmitView(APIView):
     client is approved at once (Verified + project-ready); otherwise it waits for approval
     (kyc_status 'submitted').
 
-    Every required field and required document must be in place; missing, rejected or expired
-    required documents block it. 400 body: {"error", "errors": {"missing": [...], "issues":
+    Only the legal name is required (KYC documents are optional - onboarding.KYC_DOCUMENTS_MANDATORY);
+    any value entered in the wrong format blocks it. 400 body: {"error", "errors": {"missing": [...], "issues":
     [{step, field, message}]}}."""
     permission_classes = [IsAuthenticated, HasPermissionCode]
     authentication_classes = [JWTAuthentication]

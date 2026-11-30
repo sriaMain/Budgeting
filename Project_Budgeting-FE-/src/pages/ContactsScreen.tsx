@@ -51,6 +51,8 @@ export default function ContactsScreen() {
   const [editingClient, setEditingClient] = useState<Client | undefined>(undefined);
   // Wizard step to open on (set when opened from an onboarding step card).
   const [editingStep, setEditingStep] = useState<WizardStepKey | undefined>(undefined);
+  // Contact form to open in the wizard's Basic Information > Points of Contact ('new' or a contact's id).
+  const [editingPoc, setEditingPoc] = useState<'new' | number | undefined>(undefined);
 
   // Delete confirmation state
   const [deletingClient, setDeletingClient] = useState<Client | null>(null);
@@ -126,12 +128,23 @@ export default function ContactsScreen() {
   const openCreateDrawer = () => {
     setEditingClient(undefined);
     setEditingStep(undefined);
+    setEditingPoc(undefined);
     setIsDrawerOpen(true);
   };
 
   const openEditDrawer = (client: Client, section?: OnboardingStep) => {
     setEditingClient(client);
     setEditingStep(section ? wizardStepForOnboardingStep(section) : undefined);
+    setEditingPoc(undefined);
+    setIsDrawerOpen(true);
+  };
+
+  /** "Add POC" / edit a contact on the details page: opens the client onboarding form on Basic
+   * Information with the Points of Contact form already open. */
+  const openContactsDrawer = (client: Client, poc?: POC) => {
+    setEditingClient(client);
+    setEditingStep('basic');
+    setEditingPoc(poc ? poc.id : 'new');
     setIsDrawerOpen(true);
   };
 
@@ -152,7 +165,7 @@ export default function ContactsScreen() {
   };
 
   const handlePOCCreated = (newPOC: POC) => {
-    // Upsert: the POC modal is also used to edit an existing contact.
+    // Upsert: the onboarding form's Points of Contact section also edits existing contacts.
     setPocs((prev) => (prev.some((p) => p.id === newPOC.id) ? prev.map((p) => (p.id === newPOC.id ? { ...p, ...newPOC } : p)) : [...prev, newPOC]));
   };
 
@@ -250,7 +263,7 @@ export default function ContactsScreen() {
                     client={selectedClient}
                     pocs={getPocsByClientId(selectedClientId)}
                     userRole={userRole}
-                    onAddPOC={handlePOCCreated}
+                    onOpenContacts={(poc) => openContactsDrawer(selectedClient, poc)}
                     onEdit={() => openEditDrawer(selectedClient)}
                     onBack={() => setCurrentView('list')}
                     onClientUpdated={handleClientChanged}
@@ -277,6 +290,9 @@ export default function ContactsScreen() {
         initialStep={editingStep}
         onClose={closeDrawer}
         onClientChanged={handleClientChanged}
+        pocs={pocs}
+        onPocSaved={handlePOCCreated}
+        initialPoc={editingPoc}
       />
 
       <ConfirmDialog

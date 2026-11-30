@@ -411,26 +411,26 @@ export function taxNumberError(value: string, india: boolean, kycConfig: Country
   return validateTaxId(v, kycConfig, 'individual', false);
 }
 
+/** The tax ID's label / example / help. The tax ID itself is optional (only the first name is
+ * mandatory - mirrors kyc.FIELDS_MANDATORY), so `required` is always false. */
 export function taxRule(india: boolean, kycConfig: CountryConfig | null) {
-  if (india) return { label: 'PAN', example: 'ABCDE1234F', required: true, help: '10-character Permanent Account Number.' };
+  if (india) return { label: 'PAN', example: 'ABCDE1234F', required: false, help: '10-character Permanent Account Number.' };
   const rule = kycConfig?.tax.individual;
-  return { label: rule?.label || 'Tax Identification Number', example: rule?.example || '', required: !!rule?.required, help: rule?.help || '' };
+  return { label: rule?.label || 'Tax Identification Number', example: rule?.example || '', required: false, help: rule?.help || '' };
 }
 
-function validateBasic(form: FreelancerFormState, ctx: ValidationContext, partial: boolean): FormErrors {
+/*
+ * Only the first name is mandatory (mirrors kyc.submission_issues). Every other field is
+ * optional: a value that is entered is still checked for format.
+ */
+
+function validateBasic(form: FreelancerFormState, ctx: ValidationContext, _partial: boolean): FormErrors {
   const e: FormErrors = {};
   const residence = residenceOf(form) || form.nationality;
-  if (!partial) {
-    if (!form.first_name.trim()) e.first_name = 'First name is required';
-    if (!form.date_of_birth) e.date_of_birth = 'Date of birth is required';
-    if (!form.nationality) e.nationality = 'Nationality is required';
-  }
-  if (!form.email.trim()) {
-    if (!partial || ctx.mode === 'admin') e.email = 'Email address is required';
-  } else if (!EMAIL_REGEX.test(form.email.trim())) {
-    e.email = 'Enter a valid email address';
-  }
-  const phone = validatePhoneValue(form.phone, ctx.countries, residence, !partial);
+  // The server rejects a blank first name on every save, drafts included.
+  if (!form.first_name.trim()) e.first_name = 'First name is required';
+  if (form.email.trim() && !EMAIL_REGEX.test(form.email.trim())) e.email = 'Enter a valid email address';
+  const phone = validatePhoneValue(form.phone, ctx.countries, residence, false);
   if (phone) e.phone = phone;
   const alternate = validatePhoneValue(form.alternate_phone, ctx.countries, residence, false);
   if (alternate) e.alternate_phone = alternate;
@@ -444,25 +444,15 @@ function validateBasic(form: FreelancerFormState, ctx: ValidationContext, partia
   return e;
 }
 
-function validateIdentity(form: FreelancerFormState, ctx: ValidationContext, partial: boolean): FormErrors {
+function validateIdentity(form: FreelancerFormState, ctx: ValidationContext, _partial: boolean): FormErrors {
   const e: FormErrors = {};
   const india = usesIndiaRules(form, ctx.countries);
-  const rule = taxRule(india, ctx.kycConfig);
-  if (!partial) {
-    if (!form.country_of_residence) e.country_of_residence = 'Country of residence is required';
-    if (!form.id_document_type) e.id_document_type = 'Select the type of your government photo ID';
-    if (!form.id_document_number.trim() && !ctx.saved.hasIdNumber) e.id_document_number = 'ID document number is required';
-    if (!form.tax_residency_country) e.tax_residency_country = 'Tax residency country is required';
-    if (rule.required && !form.tax_number.trim() && !ctx.saved.hasTaxNumber) e.tax_number = `${rule.label} is required`;
-  }
   const idError = idNumberError(form.id_document_type, form.id_document_number, countryCodeOf(ctx.countries, form.nationality));
   if (idError) e.id_document_number = idError;
   const taxError = taxNumberError(form.tax_number, india, ctx.kycConfig);
   if (taxError) e.tax_number = taxError;
   return e;
 }
-
-const isIndia = (countries: CountrySummary[], name: string) => countryCodeOf(countries, name) === 'IN';
 
 function addressBlock(e: FormErrors, prefix: 'permanent' | 'temp', found: AddressErrors) {
   (Object.keys(found) as (keyof AddressErrors)[]).forEach((k) => {
@@ -472,39 +462,31 @@ function addressBlock(e: FormErrors, prefix: 'permanent' | 'temp', found: Addres
   });
 }
 
-function validateAddress(form: FreelancerFormState, ctx: ValidationContext, partial: boolean): FormErrors {
+function validateAddress(form: FreelancerFormState, ctx: ValidationContext, _partial: boolean): FormErrors {
   const e: FormErrors = {};
-  addressBlock(e, 'permanent', addressErrors(form.permanent, ctx.permanentConfig, { required: !partial, country: form.permanent_country }));
-  if (!partial && isIndia(ctx.countries, form.permanent_country) && !form.permanent.state.trim()) e['permanent.state'] = 'State is required';
+  addressBlock(e, 'permanent', addressErrors(form.permanent, ctx.permanentConfig, { required: false }));
   if (!form.temp_same_as_permanent) {
-    const started = !!(form.temp.line1.trim() || form.temp.city.trim() || form.temp.postal_code.trim());
-    addressBlock(e, 'temp', addressErrors(form.temp, ctx.tempConfig, { required: !partial && started, country: started ? form.temp_country : undefined }));
-    if (!partial && started && isIndia(ctx.countries, form.temp_country) && !form.temp.state.trim()) e['temp.state'] = 'State is required';
+    addressBlock(e, 'temp', addressErrors(form.temp, ctx.tempConfig, { required: false }));
   }
   const phone = validatePhoneValue(form.emergency_contact_phone, ctx.countries, residenceOf(form), false);
   if (phone) e.emergency_contact_phone = phone;
-  else if (!partial && form.emergency_contact_name.trim() && !form.emergency_contact_phone) e.emergency_contact_phone = 'Add a phone number for the emergency contact';
   return e;
 }
 
-function validateBanking(form: FreelancerFormState, ctx: ValidationContext, partial: boolean): FormErrors {
+function validateBanking(form: FreelancerFormState, ctx: ValidationContext, _partial: boolean): FormErrors {
   const e: FormErrors = {};
   const method = form.payment_method;
-  if (!method) {
-    if (!partial) e.payment_method = 'Choose how you would like to be paid';
-  } else if (method === 'bank_transfer') {
-    const found: BankErrors = bankErrors(form.bank, ctx.bankConfig, { partial, hasSavedAccount: ctx.saved.hasAccountNumber, requireCountry: true });
+  if (method === 'bank_transfer') {
+    const found: BankErrors = bankErrors(form.bank, ctx.bankConfig, { partial: true, hasSavedAccount: ctx.saved.hasAccountNumber });
     (Object.keys(found) as (keyof BankErrors)[]).forEach((k) => {
       if (found[k]) e[`bank.${k}`] = found[k]!;
     });
   } else if (method === 'upi') {
     if (form.upi_id.trim() && !UPI_REGEX.test(form.upi_id.trim())) e.upi_id = 'Enter a valid UPI ID (e.g. name@okhdfcbank)';
-    else if (!partial && !form.upi_id.trim()) e.upi_id = 'UPI ID is required';
   } else if (method === 'paypal' || method === 'wise') {
     const key = method === 'paypal' ? 'paypal_email' : 'wise_email';
     const value = form[key].trim();
     if (value && !EMAIL_REGEX.test(value)) e[key] = 'Enter a valid email address';
-    else if (!partial && !value) e[key] = `${method === 'paypal' ? 'PayPal' : 'Wise'} email address is required`;
   }
   return e;
 }
@@ -526,13 +508,8 @@ function urlError(value: string) {
   }
 }
 
-function validateProfessional(form: FreelancerFormState, _ctx: ValidationContext, partial: boolean): FormErrors {
+function validateProfessional(form: FreelancerFormState, _ctx: ValidationContext, _partial: boolean): FormErrors {
   const e: FormErrors = {};
-  if (!partial) {
-    if (!form.professional_title.trim()) e.professional_title = 'Professional title is required';
-    if (!form.skills.trim()) e.skills = 'Add at least one skill';
-    if (!form.availability) e.availability = 'Select your availability';
-  }
   const checks: [keyof FreelancerFormState, string][] = [
     ['years_of_experience', numberError(form.years_of_experience, 0, 70, 'Enter whole years between 0 and 70', { integer: true })],
     ['hours_per_day', numberError(form.hours_per_day, 0, 24, 'Enter more than 0 and at most 24 hours', { exclusiveMin: true })],
@@ -562,6 +539,8 @@ function validateProfessional(form: FreelancerFormState, _ctx: ValidationContext
 
 function validateDocuments(_form: FreelancerFormState, ctx: ValidationContext, partial: boolean): FormErrors {
   if (partial) return {};
+  // Documents are optional unless the API marks a slot required (kyc.KYC_DOCUMENTS_MANDATORY).
+  if (!ctx.slots.some((s) => s.required)) return {};
   if (!ctx.hasRecord) return { documents: 'Save the onboarding first, then upload the documents' };
   const summary = summarizeDocuments(ctx.slots, ctx.documents);
   const problems = [
