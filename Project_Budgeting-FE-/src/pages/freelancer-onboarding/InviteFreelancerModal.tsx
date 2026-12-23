@@ -3,6 +3,7 @@ import toast from 'react-hot-toast';
 import { Modal } from '../../components/Modal';
 import { Button } from '../../components/Button';
 import { InputField } from '../../components/InputField';
+import { ModalFormFields } from '../../components/fieldDensity';
 import * as api from '../../services/freelancerOnboarding';
 import { parseApiErrors } from '../../utils/parseApiErrors';
 import type { Freelancer, InviteFreelancerPayload } from '../../types/freelancerOnboarding.types';
@@ -56,7 +57,7 @@ export const InviteFreelancerModal: React.FC<InviteFreelancerModalProps> = ({ is
             isOpen={isOpen}
             onClose={handleClose}
             title="Invite Freelancer"
-            size="md"
+            size="lg-narrow"
             footer={
                 <>
                     <Button variant="secondary" className="!w-auto px-6" onClick={handleClose} disabled={isSubmitting}>
@@ -68,41 +69,43 @@ export const InviteFreelancerModal: React.FC<InviteFreelancerModalProps> = ({ is
                 </>
             }
         >
-            <div className="space-y-1">
-                <p className="text-sm text-gray-500 mb-4 dark:text-gray-400">
-                    Send the freelancer a secure link to complete their own profile. You only need to provide their
-                    name and email - they fill in everything else.
-                </p>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-3">
+            <ModalFormFields>
+                <div className="space-y-5">
+                    <p className="text-sm leading-6 text-gray-600 dark:text-gray-400">
+                        Send the freelancer a secure link to complete their own profile. You only need to provide their
+                        name and email - they fill in everything else.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-start">
+                        <InputField
+                            label="First Name *"
+                            placeholder="First name"
+                            value={values.first_name}
+                            onChange={set('first_name')}
+                            error={errors.first_name}
+                        />
+                        <InputField
+                            label="Middle Name"
+                            placeholder="Middle name"
+                            value={values.middle_name}
+                            onChange={set('middle_name')}
+                        />
+                        <InputField
+                            label="Last Name"
+                            placeholder="Last name"
+                            value={values.last_name}
+                            onChange={set('last_name')}
+                        />
+                    </div>
                     <InputField
-                        label="First Name *"
-                        placeholder="First name"
-                        value={values.first_name}
-                        onChange={set('first_name')}
-                        error={errors.first_name}
-                    />
-                    <InputField
-                        label="Middle Name"
-                        placeholder="Middle name"
-                        value={values.middle_name}
-                        onChange={set('middle_name')}
-                    />
-                    <InputField
-                        label="Last Name"
-                        placeholder="Last name"
-                        value={values.last_name}
-                        onChange={set('last_name')}
+                        label="Email Address *"
+                        type="email"
+                        placeholder="Enter email address"
+                        value={values.email}
+                        onChange={set('email')}
+                        error={errors.email}
                     />
                 </div>
-                <InputField
-                    label="Email Address *"
-                    type="email"
-                    placeholder="Enter email address"
-                    value={values.email}
-                    onChange={set('email')}
-                    error={errors.email}
-                />
-            </div>
+            </ModalFormFields>
         </Modal>
     );
 };

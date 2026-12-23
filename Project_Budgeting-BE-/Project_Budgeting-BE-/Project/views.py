@@ -1,3 +1,5 @@
+import logging
+
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, permissions
@@ -13,6 +15,7 @@ from .serializers import (ProjectCreateSerializer, ProjectBudgetSerializer, Budg
  TimesheetEntrySerializer, TimesheetSerializer, TaskTimerLogSerializer,
  TaskExtraHoursRequestSerializer, TaskExtraHoursReviewSerializer, ProjectListSerializer)
 from accounts.models import Account
+from accounts.permissions import IsAdminOrProjectManager, user_has_any_role
 from django.utils import timezone
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
@@ -24,6 +27,8 @@ from core.notifications import notify
 from .utils.timer import format_seconds
 from django.db.models import Q
 from datetime import timedelta, datetime
+
+logger = logging.getLogger(__name__)
 
 
 class ProjectAPIView(APIView):
@@ -47,6 +52,8 @@ class ProjectAPIView(APIView):
         # T&M: one monthly period per month of the project
         from .utils.tm_periods import sync_tm_periods
         sync_tm_periods(project)
+        from core import activity
+        activity.project_created(project, request.user)
 
         return Response(
             {
@@ -232,6 +239,10 @@ class ProjectAPIView(APIView):
     # UPDATE PROJECT
 
     def put(self, request, project_id):
+        """Update the existing project in place (partial: only the fields sent change).
+
+        Editing never touches the quotation the project was created from, so a Confirmed quote
+        stays Confirmed; the project's own `status` changes only when it is sent explicitly."""
         try:
             project = Project.objects.get(project_no=project_id)
         except Project.DoesNotExist:
@@ -240,10 +251,12 @@ class ProjectAPIView(APIView):
                 status=status.HTTP_404_NOT_FOUND
             )
 
+        # The same people the frontend shows Edit Project / the Projects pages to: Admin, Manager
+        # and Project Manager roles, and superusers (internal and client projects alike).
         from .internal_projects import can_manage_internal_projects
-        if project.is_internal and not can_manage_internal_projects(request.user):
+        if not can_manage_internal_projects(request.user):
             return Response(
-                {"error": "Only Admins, Managers and Project Managers can edit internal projects."},
+                {"error": "Only Admins, Managers and Project Managers can edit projects."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
@@ -253,10 +266,13 @@ class ProjectAPIView(APIView):
             partial=True
         )
         serializer.is_valid(raise_exception=True)
+        from core import activity
+        before = activity.project_snapshot(project)
         project = serializer.save()
         # T&M: follow date / monthly amount changes (history is kept - see sync_tm_periods)
         from .utils.tm_periods import sync_tm_periods
         sync_tm_periods(project)
+        activity.project_updated(project, request.user, before)
 
         return Response(
             {
@@ -265,6 +281,10 @@ class ProjectAPIView(APIView):
             },
             status=status.HTTP_200_OK
         )
+
+    def patch(self, request, project_id):
+        # PUT is already partial; PATCH is the same update.
+        return self.put(request, project_id)
 
     # DELETE PROJECT
     # @transaction.atomic
@@ -1695,12 +1715,22 @@ class ProjectFinancialSummaryAPIView(APIView):
         }
 
 
+# Who may create tasks and assign them: admins (superusers count) and the managers who run the
+# project screens - the same people who may delete tasks. Employees only work on their own.
+TASK_ASSIGNER_ROLES = ["Admin", "Manager", "Project Manager"]
+
+
 class TaskAPIView(APIView):
     permission_classes = [IsAuthenticated]
     authentication_classes = [JWTAuthentication]
 
     # CREATE TASK
     def post(self, request):
+        if not user_has_any_role(request.user, TASK_ASSIGNER_ROLES):
+            return Response(
+                {"error": "Only admins and managers can create tasks."},
+                status=status.HTTP_403_FORBIDDEN
+            )
         serializer = TaskSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         task = serializer.save(created_by=request.user)
@@ -1730,9 +1760,11 @@ class TaskAPIView(APIView):
     def get(self, request, task_id=None, project_id=None):
         user = request.user
 
-        is_employee = user.roles.filter(role_name="Employee").exists()
-        is_manager = user.roles.filter(role_name__in=["Manager", "Project Manager"]).exists()
-        is_admin = user.roles.filter(role_name="Admin").exists()
+        # Same rule as task creation (user_has_any_role): a superuser counts as Admin, so an
+        # account admin with no Role rows sees every task instead of an empty list.
+        is_employee = user_has_any_role(user, ["Employee"])
+        is_manager = user_has_any_role(user, ["Manager", "Project Manager"])
+        is_admin = user_has_any_role(user, ["Admin"])
 
         # 🔹 Task detail
         if task_id:
@@ -1837,31 +1869,36 @@ class TaskAPIView(APIView):
                 status=404
             )
 
-        # Only PM / Admin can assign
-        if not request.user.roles.filter(
-            role_name__in=["Project Manager", "Admin","Employee"]
-        ).exists():
+        # Only admins / managers can assign
+        if not user_has_any_role(request.user, TASK_ASSIGNER_ROLES):
             return Response(
                 {"error": "Permission denied"},
                 status=403
             )
 
+        # By account id, or by the user's registered email.
         assigned_to = request.data.get("assigned_to")
+        assigned_to_email = (request.data.get("assigned_to_email") or "").strip()
 
-        if not assigned_to:
+        if not assigned_to and not assigned_to_email:
             return Response(
-                {"error": "assigned_to is required"},
+                {"error": "assigned_to or assigned_to_email is required"},
                 status=400
             )
 
-        try:
-            user = Account.objects.get(id=assigned_to)
-        except Account.DoesNotExist:
+        if assigned_to:
+            user = Account.objects.filter(id=assigned_to).first()
+        else:
+            matches = list(Account.objects.filter(email__iexact=assigned_to_email, is_active=True)[:2])
+            user = matches[0] if len(matches) == 1 else None
+        if user is None or (assigned_to_email and (user.email or "").lower() != assigned_to_email.lower()):
             return Response(
                 {"error": "Selected employee not found"},
                 status=400
             )
 
+        if task.assigned_to_id != user.id:
+            task.assigned_by = request.user
         task.assigned_to = user
         task.status = "planned"
         task.save()
@@ -1997,6 +2034,73 @@ class TaskAPIView(APIView):
 
         task.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+class OverdueTasksAPIView(APIView):
+    """GET tasks/overdue/ - admins and managers: open tasks the scheduler marked overdue
+    (Project/overdue.py), with the state of the assignee's in-app notification and email.
+    ?email_status=sent|failed|skipped|sending|pending narrows the list."""
+    permission_classes = [IsAuthenticated]
+    authentication_classes = [JWTAuthentication]
+
+    def get(self, request):
+        from core.models import Notification
+        from Project.overdue import format_deadline, open_task_queryset, task_deadline
+
+        if not user_has_any_role(request.user, TASK_ASSIGNER_ROLES):
+            return Response({"error": "Only admins and managers can view overdue tasks."}, status=status.HTTP_403_FORBIDDEN)
+
+        tasks = open_task_queryset().filter(overdue_at__isnull=False).select_related(
+            "assigned_to", "assigned_by", "created_by", "project"
+        ).order_by("-overdue_at", "-id")
+        email_status = (request.query_params.get("email_status") or "").strip()
+        if email_status:
+            tasks = tasks.filter(overdue_email_status="" if email_status == "pending" else email_status)
+        tasks = list(tasks)
+
+        read_state = {
+            (n["recipient_id"], n["object_id"]): n["is_read"]
+            for n in Notification.objects.filter(
+                category="task", action="overdue", object_id__in=[str(t.pk) for t in tasks]
+            ).values("recipient_id", "object_id", "is_read")
+        }
+
+        def person(account):
+            if account is None:
+                return None
+            return {"id": account.id, "name": account.display_name or account.get_full_name() or account.username}
+
+        results = []
+        for task in tasks:
+            deadline = task_deadline(task)
+            assignee = person(task.assigned_to)
+            if assignee is not None:
+                assignee["email"] = task.assigned_to.email or task.assigned_to_email
+            results.append({
+                "id": task.id,
+                "title": task.title,
+                "project_name": task.project.project_name if task.project else None,
+                "status": task.status,
+                "assigned_to": assignee,
+                "assigned_by": person(task.assigned_by or task.created_by),
+                "due_date": task.due_date,
+                "due_time": task.due_time,
+                "deadline": deadline.isoformat() if deadline else None,
+                "deadline_display": format_deadline(task),
+                "overdue_at": task.overdue_at,
+                "notification": {
+                    "created_at": task.overdue_notified_at,
+                    "is_read": read_state.get((task.assigned_to_id, str(task.pk))),
+                },
+                "email": {
+                    "status": task.overdue_email_status or "pending",
+                    "attempts": task.overdue_email_attempts,
+                    "last_attempt_at": task.overdue_email_attempted_at,
+                    "sent_at": task.overdue_email_sent_at,
+                    "error": task.overdue_email_error or None,
+                },
+            })
+        return Response({"count": len(results), "results": results})
+
+
 class ServiceUsersAPIView(APIView):
     authentication_classes = [JWTAuthentication]
     permission_classes = [IsAuthenticated]
@@ -2398,7 +2502,10 @@ class StartTaskTimerAPIView(APIView):
             stop_marker_key = f"task_stopped:{user.id}:{task_id}:{today}"
             stop_marker = redis_conn.get(stop_marker_key)
         except Exception as e:
-            print(f"Warning: Redis connection failed while checking stop marker: {e}")
+            logger.error(
+                "Redis unavailable: could not read stop marker for task %s, user %s (%s: %s)",
+                task_id, user.id, type(e).__name__, e,
+            )
             stop_marker_key = f"task_stopped:{user.id}:{task_id}:{today}"
             stop_marker = None
         
@@ -2525,7 +2632,7 @@ class StartTaskTimerAPIView(APIView):
                 }
             )
         except Exception as e:
-            print(f"WebSocket send failed: {e}")
+            logger.error("Timer websocket broadcast failed (Redis channel layer unreachable?): %s: %s", type(e).__name__, e)
 
         return Response(
             {
@@ -2715,7 +2822,7 @@ class PauseTaskTimerAPIView(APIView):
                 }
             )
         except Exception as e:
-            print(f"WebSocket send failed: {e}")
+            logger.error("Timer websocket broadcast failed (Redis channel layer unreachable?): %s: %s", type(e).__name__, e)
 
         # 🔥 Check if allocated hours exceeded and send alert
         consumed_hours = float(task.consumed_hours)
@@ -2739,7 +2846,7 @@ class PauseTaskTimerAPIView(APIView):
                     }
                 )
             except Exception as e:
-                print(f"WebSocket send failed: {e}")
+                logger.error("Timer websocket broadcast failed (Redis channel layer unreachable?): %s: %s", type(e).__name__, e)
 
         return Response({
             "message": "Timer paused and timesheet updated",
@@ -2768,6 +2875,16 @@ class StopTaskTimerAPIView(APIView):
 
     def post(self, request, task_id):
         user = request.user
+
+        # Stopping a running timer (no Pause first) closes its open session the way Pause does,
+        # so the session is counted below and no log is left running.
+        now = timezone.now()
+        for running in TaskTimerLog.objects.filter(task_id=task_id, user=user, is_active=True):
+            running.end_time = now
+            running.is_active = False
+            if running.start_time:
+                running.duration_minutes = max(1, int((now - running.start_time).total_seconds()) // 60)
+            running.save()
 
         # Get ALL inactive logs for this task today
         timer_logs = TaskTimerLog.objects.filter(
@@ -2854,8 +2971,10 @@ class StopTaskTimerAPIView(APIView):
             defaults={"hours": hours_to_add}
         )
 
-        if not created and hours_to_add > 0:
-            entry.hours += hours_to_add
+        if not created:
+            # hours_to_add is the whole day's allowed total (as Pause writes it), not an increment:
+            # adding it to what Pause already saved would count the day twice.
+            entry.hours = hours_to_add
             entry.save()
 
         # ✅ Clear redis timer state so user can start a new timer
@@ -2872,7 +2991,10 @@ class StopTaskTimerAPIView(APIView):
                 "1"
             )
         except Exception as e:
-            print(f"Warning: Redis connection failed while setting stop marker: {e}")
+            logger.error(
+                "Redis unavailable: could not set stop marker for task %s, user %s (%s: %s)",
+                task_id, user.id, type(e).__name__, e,
+            )
 
         # 🔥 Calculate accumulated time from previous logs
         task = Task.objects.get(id=task_id)
@@ -2923,7 +3045,7 @@ class StopTaskTimerAPIView(APIView):
                 }
             )
         except Exception as e:
-            print(f"WebSocket send failed: {e}")
+            logger.error("Timer websocket broadcast failed (Redis channel layer unreachable?): %s: %s", type(e).__name__, e)
 
         # 🔥 Check if allocated hours exceeded and send alert
         consumed_hours = float(entry.task.consumed_hours)
@@ -2946,7 +3068,7 @@ class StopTaskTimerAPIView(APIView):
                     }
                 )
             except Exception as e:
-                print(f"WebSocket send failed: {e}")
+                logger.error("Timer websocket broadcast failed (Redis channel layer unreachable?): %s: %s", type(e).__name__, e)
 
         response_payload = {
             "message": "Timer stopped and timesheet updated",
@@ -3279,9 +3401,11 @@ class TaskGroupedByStatusAPIView(APIView):
     def get(self, request):
         user = request.user
         
-        is_employee = user.roles.filter(role_name="Employee").exists()
-        is_manager = user.roles.filter(role_name__in=["Manager", "Project Manager"]).exists()
-        is_admin = user.roles.filter(role_name="Admin").exists()
+        # Same rule as task creation (user_has_any_role): a superuser counts as Admin, so an
+        # account admin with no Role rows sees every task instead of an empty list.
+        is_employee = user_has_any_role(user, ["Employee"])
+        is_manager = user_has_any_role(user, ["Manager", "Project Manager"])
+        is_admin = user_has_any_role(user, ["Admin"])
 
         # 1️⃣ Define all possible statuses explicitly
         status_keys = dict(Task.STATUS_CHOICES).keys()
@@ -3420,16 +3544,11 @@ class TimesheetEmployeeAPIView(APIView):
         })
 class TimesheetWeeklySummaryAPIView(APIView):
     """Get timesheet summary for a specific week (PM/Admin only)"""
-    permission_classes = [IsAuthenticated]
+    # 401 when not logged in; 403 unless Project Manager or Admin (incl. superuser).
+    permission_classes = [IsAuthenticated, IsAdminOrProjectManager]
     authentication_classes = [JWTAuthentication]
 
     def get(self, request):
-        # Only PM / Admin
-        if not request.user.roles.filter(
-            role_name__in=["Project Manager", "Admin"]
-        ).exists():
-            return Response({"error": "Permission denied"}, status=403)
-
         # Get week_start from query param (YYYY-MM-DD format)
         week_start_str = request.query_params.get('week_start')
         
@@ -3590,7 +3709,7 @@ class ExtraHoursHistoryAPIView(APIView):
         )
 
         # Access control: PM/Admin see all; others see only their own
-        is_pm_admin = request.user.roles.filter(role_name__in=["Project Manager", "Admin"]).exists()
+        is_pm_admin = user_has_any_role(request.user, ["Project Manager", "Admin"])
         if not is_pm_admin:
             qs = qs.filter(requested_by=request.user)
 
@@ -3716,7 +3835,7 @@ class AdjustConsumedHoursAPIView(APIView):
         from django.db import transaction
         from .utils.timer import get_active_timer
 
-        if not request.user.roles.filter(role_name__in=self.ALLOWED_ROLES).exists():
+        if not user_has_any_role(request.user, self.ALLOWED_ROLES):
             return Response({"error": "Permission denied"}, status=403)
 
         task = get_object_or_404(Task, id=task_id)

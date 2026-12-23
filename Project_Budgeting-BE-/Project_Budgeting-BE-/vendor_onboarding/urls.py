@@ -8,6 +8,8 @@ urlpatterns = [
 
     path("vendors/", views.VendorOnboardingListCreateView.as_view(), name="vendor-onboarding-list-create"),
     path("vendors/raise/", views.VendorRaiseRequestView.as_view(), name="vendor-onboarding-raise"),
+    path("vendors/invite/", views.VendorInviteView.as_view(), name="vendor-onboarding-invite"),
+    path("vendors/<int:pk>/reject/", views.VendorRejectView.as_view(), name="vendor-onboarding-reject"),
     path("vendors/<int:pk>/", views.VendorOnboardingDetailView.as_view(), name="vendor-onboarding-detail"),
     path("vendors/<int:pk>/resend-invite/", views.VendorResendInviteView.as_view(), name="vendor-onboarding-resend-invite"),
     path("vendors/<int:pk>/archive/", views.VendorArchiveView.as_view(), name="vendor-onboarding-archive"),
@@ -32,6 +34,8 @@ urlpatterns = [
     path("vendors/<int:pk>/approve/", views.VendorApproveView.as_view(), name="vendor-onboarding-approve"),
     path("vendors/<int:pk>/request-changes/", views.VendorRequestChangesView.as_view(), name="vendor-onboarding-request-changes"),
     path("vendors/<int:pk>/approval-history/", views.VendorApprovalHistoryView.as_view(), name="vendor-onboarding-approval-history"),
+    path("vendors/<int:pk>/resend-approval-email/", views.VendorResendApprovalEmailView.as_view(), name="vendor-onboarding-resend-approval-email"),
+    path("vendors/<int:pk>/email-history/", views.VendorEmailHistoryView.as_view(), name="vendor-onboarding-email-history"),
     path("vendors/<int:pk>/versions/", views.VendorSubmissionVersionListView.as_view(), name="vendor-onboarding-versions"),
 
     path("approvals/queue/", views.VendorApprovalQueueView.as_view(), name="vendor-onboarding-approval-queue"),

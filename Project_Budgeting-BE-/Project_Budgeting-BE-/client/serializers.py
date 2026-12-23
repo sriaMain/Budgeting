@@ -159,6 +159,7 @@ class CompanySerializer(serializers.ModelSerializer):
             "kyc_status",
             "risk_rating",
             "onboarding_step",
+            "completed_onboarding_steps",
             "is_active",
             "kyc_verified_by",
             "kyc_verified_at",
@@ -258,6 +259,7 @@ class CompanySerializer(serializers.ModelSerializer):
 
         self._clean_bank(attrs, country, errors)
         self._clean_workflow_fields(attrs, errors)
+        self._clean_completed_steps(attrs, errors)
 
         if attrs.get("withholding_tax_applicable") is False and "withholding_tax_percentage" not in attrs:
             attrs["withholding_tax_percentage"] = None
@@ -309,6 +311,23 @@ class CompanySerializer(serializers.ModelSerializer):
             allowed = [value for value, _ in (country_rules.bank_config(code).get("account_types") or [])]
             if account_type not in allowed:
                 errors["bank_account_type"] = "Select a valid account type for the bank's country."
+
+    def _clean_completed_steps(self, attrs, errors):
+        """Wizard steps finished with Save & next: known step keys only, kept in wizard order.
+        Basic Information can't be finished without a point of contact."""
+        if "completed_onboarding_steps" not in attrs:
+            return
+        from .onboarding import POC_REQUIRED_MESSAGE, STEP_BASIC, WIZARD_STEPS
+        value = attrs["completed_onboarding_steps"]
+        if not isinstance(value, list) or any(not isinstance(step, str) or step not in WIZARD_STEPS for step in value):
+            errors["completed_onboarding_steps"] = f"Use step names from: {', '.join(WIZARD_STEPS)}."
+            return
+        steps = [step for step in WIZARD_STEPS if step in value]
+        attrs["completed_onboarding_steps"] = steps
+        already = list(getattr(self.instance, "completed_onboarding_steps", None) or []) if self.instance else []
+        if STEP_BASIC in steps and STEP_BASIC not in already:
+            if self.instance is None or not self.instance.pocs.exists():
+                errors["pocs"] = POC_REQUIRED_MESSAGE
 
     def _clean_workflow_fields(self, attrs, errors):
         instance = self.instance

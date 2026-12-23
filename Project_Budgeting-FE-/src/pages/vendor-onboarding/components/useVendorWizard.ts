@@ -7,6 +7,7 @@ import { useCountries, useCountryConfig } from '../../../hooks/useCountries';
 import { fetchCountryConfig, findCountry, type CountryConfig } from '../../../services/countries';
 import * as adminApi from '../../../services/vendorOnboarding';
 import * as publicApi from '../../../services/vendorOnboardingPublic';
+import { showDecisionEmailToast } from './emailToast';
 import {
   EMPTY_VENDOR_FORM, SECTION_VALIDATORS, validateAddress, validateBank, validateBasic, validateCommercial, validateKyc,
   vendorDocumentRules, vendorDocumentSlots, vendorDocumentStatus, vendorEntity,
@@ -35,7 +36,10 @@ import {
 
 export type VendorWizardMode = 'admin' | 'portal';
 export type VendorWizardRecord = VendorOnboardingDetail | VendorPublicDetail;
-export type VendorWizardBusy = null | 'save' | 'submit' | 'review' | 'approve' | 'email';
+export const PORTAL_SUBMITTED_MESSAGE =
+  'Your vendor onboarding form has been submitted successfully and your onboarding is complete. Thank you - our team has been notified.';
+
+export type VendorWizardBusy = null | 'save' | 'submit' | 'review' | 'approve' | 'reject' | 'email';
 
 export interface UseVendorWizardOptions {
   mode: VendorWizardMode;
@@ -105,6 +109,7 @@ export function useVendorWizard(options: UseVendorWizardOptions) {
   const [errors, setErrors] = useState<VendorFieldErrors>({});
   const [step, setStep] = useState<VendorWizardStepKey>(options.initialStep ?? 'basic');
   const [busy, setBusy] = useState<VendorWizardBusy>(null);
+  const submittingRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [submitIssues, setSubmitIssues] = useState<VendorRequirementIssue[] | null>(null);
@@ -294,7 +299,9 @@ export function useVendorWizard(options: UseVendorWizardOptions) {
 
   /** Validates (changed sections, plus the whole `validateStep` section: the name and malformed
    * values) and saves every changed section in ONE request. Returns the stored record, or null. */
-  const persist = async ({ validateStep }: { validateStep?: VendorWizardStepKey } = {}): Promise<VendorWizardRecord | null> => {
+  const persist = async (
+    { validateStep, completeStep }: { validateStep?: VendorWizardStepKey; completeStep?: VendorWizardStepKey } = {},
+  ): Promise<VendorWizardRecord | null> => {
     if (!internal && !token) return null;
     const isNew = internal && !vendorId;
     setBusy('save');
@@ -322,13 +329,20 @@ export function useVendorWizard(options: UseVendorWizardOptions) {
       const payload = sectionsToSend(values, dirty, { internal, indian, bankConfig: configs.bank }, { bankCountry: bankCountryNeedsSaving(record, values) });
       const furthest = wizardStepIndex(step) + 1;
       if (furthest > (record?.last_saved_step ?? 1)) payload.last_saved_step = Math.min(furthest, VENDOR_WIZARD_STEPS.length);
-      const hasSections = Object.keys(payload).some((k) => k !== 'last_saved_step');
+      // Save & Next records the step as completed (its green tick comes from the saved record).
+      const serverStep = completeStep ? VENDOR_WIZARD_STEPS.find((s) => s.key === completeStep)?.serverStep : undefined;
+      if (serverStep && serverStep !== 'approved' && record?.onboarding?.step_statuses?.[serverStep] !== 'completed') {
+        payload.completed_step = serverStep;
+      }
+      const progressKeys = ['last_saved_step', 'completed_step'];
+      const hasSections = Object.keys(payload).some((k) => !progressKeys.includes(k));
       if (!isNew && !hasSections) {
-        if (payload.last_saved_step && record) {
+        if ((payload.last_saved_step || payload.completed_step) && record) {
           // Only progress changed - cheap, still one request.
+          const progress = { last_saved_step: payload.last_saved_step, completed_step: payload.completed_step };
           const rec = internal
-            ? await adminApi.saveSections(vendorId!, { last_saved_step: payload.last_saved_step })
-            : await publicApi.saveSectionsByToken(token!, { last_saved_step: payload.last_saved_step });
+            ? await adminApi.saveSections(vendorId!, progress)
+            : await publicApi.saveSectionsByToken(token!, progress);
           setRecord(rec);
           if (internal) optionsRef.current.onSaved?.(rec as VendorOnboardingDetail);
           return rec;
@@ -382,13 +396,23 @@ export function useVendorWizard(options: UseVendorWizardOptions) {
       setStep(target);
       return;
     }
-    if (await persist({ validateStep: step })) setStep(target);
+    if (await persist({ validateStep: step, completeStep: step })) setStep(target);
   };
 
   /** Validation of every step (the name, plus the format of whatever was entered) and any
-   * required documents, save, then submit for approval. */
+   * required documents, save, then submit - submitting completes the onboarding (no approval step). */
   const submit = async () => {
-    if (!canSubmit) return;
+    // The ref blocks a second click before the 'submit' busy state has re-rendered the button.
+    if (!canSubmit || submittingRef.current) return;
+    submittingRef.current = true;
+    try {
+      await submitOnce();
+    } finally {
+      submittingRef.current = false;
+    }
+  };
+
+  const submitOnce = async () => {
     const configs = await loadConfigs();
     const full = validationContext('full', configs);
     const found: VendorFieldErrors = {
@@ -410,7 +434,7 @@ export function useVendorWizard(options: UseVendorWizardOptions) {
       setSubmitIssues(null);
       applySaved(updated);
       if (internal) optionsRef.current.onSaved?.(updated as VendorOnboardingDetail);
-      toast.success(internal ? 'Vendor submitted for approval' : 'Thank you! Your information has been submitted for approval.');
+      toast.success(internal ? 'Vendor onboarding completed' : PORTAL_SUBMITTED_MESSAGE, { duration: 6000 });
     } catch (err) {
       const parsed = parseVendorError(err, 'Submission failed - complete the items listed.');
       if (parsed.issues.length) setSubmitIssues(parsed.issues.filter((i) => i.stage === 'submission'));
@@ -552,7 +576,8 @@ export function useVendorWizard(options: UseVendorWizardOptions) {
     try {
       const rec = await adminApi.approveVendor(vendorId, comments);
       applyAdminUpdate(rec);
-      toast.success(rec.status === 'approved' ? 'Vendor approved' : 'Approval recorded - moved to the next approval level');
+      if (rec.status === 'approved') showDecisionEmailToast(rec.notification_email, 'Vendor approved successfully.', 'approval notification');
+      else toast.success('Approval recorded - moved to the next approval level');
       return null;
     } catch (err) {
       const data = (err as { response?: { data?: { missing?: string[] } } })?.response?.data;
@@ -564,11 +589,28 @@ export function useVendorWizard(options: UseVendorWizardOptions) {
     }
   };
 
+  /** Final rejection - the reason is emailed to the vendor. Returns true when it went through. */
+  const reject = async (reason: string): Promise<boolean> => {
+    if (!vendorId) return false;
+    setBusy('reject');
+    try {
+      const rec = await adminApi.rejectVendor(vendorId, reason.trim());
+      applyAdminUpdate(rec);
+      showDecisionEmailToast(rec.notification_email, 'Vendor rejected.', 'rejection');
+      return true;
+    } catch (err) {
+      toast.error(parseVendorError(err, 'Unable to reject this vendor.').general);
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const requestChanges = async (payload: RequestChangesPayload) => {
     if (!vendorId) return;
     const rec = await adminApi.requestVendorChanges(vendorId, payload);
     applyAdminUpdate(rec);
-    toast.success('Changes requested - the vendor has been notified');
+    showDecisionEmailToast(rec.notification_email, 'Additional information requested.', 'request');
   };
 
   /** Emails the vendor its secure onboarding link (saving pending changes first). */
@@ -582,10 +624,14 @@ export function useVendorWizard(options: UseVendorWizardOptions) {
     }
     setBusy('email');
     try {
-      await adminApi.resendInvite(id!);
+      // Report this attempt's outcome from the resend response (the record's log may still show an older attempt).
+      const result = await adminApi.resendInvite(id!);
       const rec = (await refresh(id)) as VendorOnboardingDetail | null;
-      if (rec?.email_status?.status === 'failed') toast.error('The onboarding email could not be sent. Check the address and try again.');
-      else toast.success(`Onboarding email sent to ${rec?.email ?? values.basic.email}`);
+      const to = rec?.email ?? values.basic.email;
+      if (result.email_status === 'failed') {
+        toast.error(adminApi.invitationEmailFailedMessage(to, result.email_error), { duration: 10000 });
+      } else if (result.email_status === 'queued') toast.success(`Onboarding email queued for ${to}`);
+      else toast.success(`Onboarding email sent to ${to}`);
     } catch (err) {
       toast.error(parseVendorError(err, 'Unable to send the onboarding email.').general);
     } finally {
@@ -612,7 +658,7 @@ export function useVendorWizard(options: UseVendorWizardOptions) {
     docRules, docSlots, docStatus, docProblems, submissionIssues, approvalIssues, summary,
     currencyNotice: currency.notice,
     uploadDocument, deleteDocument, verifyDocument, openDocument, refresh,
-    saveReview, saveMasterFields, approve, requestChanges, sendInvite, revealAccountNumber,
+    saveReview, saveMasterFields, approve, reject, requestChanges, sendInvite, revealAccountNumber,
   };
 }
 

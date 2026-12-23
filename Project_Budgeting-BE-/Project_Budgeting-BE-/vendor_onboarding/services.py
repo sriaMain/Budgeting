@@ -172,41 +172,47 @@ def _next_version_number(vendor):
 
 # --- Workflow transitions --------------------------------------------------
 
-def submit_vendor_for_approval(vendor, actor=None):
-    """Resolves the approval chain (first submission only), creates/reuses the
-    approval instance, snapshots the submission, flips status, and writes a
-    history row. `actor` is an Account when an admin fills+submits on the
-    vendor's behalf, or None for genuine vendor self-service submission."""
-    profile = getattr(vendor, "onboarding_profile", None)
-    company_code = (profile.company_code if profile else "") or vendor.company_code
-    plant = (profile.plant if profile else "") or vendor.plant
+# Statuses a vendor can be submitted from (the onboarding form is still open).
+SUBMITTABLE_STATUSES = ("invited", "draft", "action_required")
 
+
+class VendorAlreadySubmitted(Exception):
+    """The vendor left the submittable statuses before this submission got its lock - a
+    double click or two tabs. The first submission stands; this one changes nothing."""
+
+
+def complete_vendor_onboarding(vendor, actor=None):
+    """Submitting the onboarding form completes it - there is no approval step.
+
+    Saves the submission snapshot, moves the vendor straight to the finished status ('approved',
+    shown as "Completed", so finance / project vendor lookups pick it up), resolves any open change
+    requests, closes a legacy approval run if one exists, revokes the vendor's secure link (the
+    onboarding is finished) and writes a history row. Row-locked, so a double click or a second tab
+    raises VendorAlreadySubmitted instead of submitting twice. `actor` is the Account when an admin
+    submits on the vendor's behalf, or None for the vendor's own submission."""
     with transaction.atomic():
-        previous_status = vendor.status
+        # Lock the row and re-read its status: the callers' status check ran before the lock.
+        locked = Vendor.objects.select_for_update().only("status").get(pk=vendor.pk)
+        if locked.status not in SUBMITTABLE_STATUSES:
+            raise VendorAlreadySubmitted(locked.status)
+        previous_status = locked.status
         is_resubmission = vendor.change_requests.exists()
+        now = timezone.now()
 
-        if hasattr(vendor, "approval_instance"):
-            instance = vendor.approval_instance
-        else:
-            config = resolve_approval_chain(company_code, plant, vendor.vendor_type)
-            if not config or not config.levels.exists():
-                raise ValueError(
-                    "No approval workflow is configured for this vendor's company code / plant / vendor type."
-                )
-            instance = VendorApprovalInstance.objects.create(
-                vendor=vendor,
-                resolved_config=config,
-                current_level_order=config.levels.order_by("level_order").first().level_order,
-            )
+        vendor.status = "approved"
+        vendor.submitted_at = now
+        vendor.approved_at = now
+        vendor.approved_by = None  # completed by submission, not by an approver
+        vendor.save(update_fields=["status", "submitted_at", "approved_at", "approved_by"])
 
-        new_status = "resubmitted" if is_resubmission else "submitted"
-        vendor.status = new_status
-        vendor.submitted_at = timezone.now()
-        vendor.save(update_fields=["status", "submitted_at"])
+        VendorChangeRequest.objects.filter(vendor=vendor, status="open").update(status="resolved", resolved_at=now)
 
-        VendorChangeRequest.objects.filter(vendor=vendor, status="open").update(
-            status="resolved", resolved_at=timezone.now()
-        )
+        # A vendor sent back for changes before this workflow change may still have an approval run.
+        instance = VendorApprovalInstance.objects.select_for_update().filter(vendor=vendor).first()
+        if instance and instance.completed_at is None:
+            instance.current_level_order = None
+            instance.completed_at = now
+            instance.save(update_fields=["current_level_order", "completed_at", "last_action_at"])
 
         VendorSubmissionVersion.objects.create(
             vendor=vendor,
@@ -215,17 +221,22 @@ def submit_vendor_for_approval(vendor, actor=None):
             is_resubmission=is_resubmission,
         )
 
+        # The onboarding is finished: the secure link can't be used again.
+        VendorAccessToken.objects.filter(vendor=vendor, is_active=True).update(is_active=False)
+
+        action = "resubmitted" if is_resubmission else "submitted"
         VendorApprovalHistory.objects.create(
             vendor=vendor,
-            level_order=instance.current_level_order,
+            level_order=None,
             actor=actor,
             actor_role_snapshot=_role_name(actor),
-            action=new_status,
+            action=action,
             previous_status=previous_status,
-            new_status=new_status,
+            new_status="approved",
+            comments="Onboarding completed on submission (no approval step).",
         )
 
-    return instance
+    return vendor
 
 
 def apply_approval_action(vendor, actor, comments=""):
@@ -251,7 +262,10 @@ def apply_approval_action(vendor, actor, comments=""):
             instance.completed_at = timezone.now()
             vendor.status = "approved"
             vendor.approved_at = timezone.now()
-            vendor_save_fields = ["status", "approved_at"]
+            vendor.approved_by = actor
+            vendor_save_fields = ["status", "approved_at", "approved_by"]
+            # The onboarding is finished: the secure link can't be used again.
+            VendorAccessToken.objects.filter(vendor=vendor, is_active=True).update(is_active=False)
 
         instance.save(update_fields=["current_level_order", "completed_at", "last_action_at"])
         vendor.save(update_fields=vendor_save_fields)
@@ -305,6 +319,80 @@ def apply_request_changes_action(vendor, actor, section, required_changes, comme
     return change_request
 
 
+def apply_reject_action(vendor, actor, reason):
+    """Final rejection by the current approver: records who/when/why, ends the approval run and
+    revokes the vendor's link. The admin can re-invite later (reopen_rejected_vendor)."""
+    with transaction.atomic():
+        vendor = Vendor.objects.select_for_update().get(pk=vendor.pk)
+        instance = VendorApprovalInstance.objects.select_for_update().filter(vendor=vendor).first()
+        previous_status = vendor.status
+        acted_level_order = instance.current_level_order if instance else None
+
+        vendor.status = "rejected"
+        vendor.rejected_at = timezone.now()
+        vendor.rejected_by = actor
+        vendor.rejection_reason = reason
+        vendor.save(update_fields=["status", "rejected_at", "rejected_by", "rejection_reason"])
+        if instance:
+            instance.current_level_order = None
+            instance.completed_at = timezone.now()
+            instance.save(update_fields=["current_level_order", "completed_at", "last_action_at"])
+        VendorAccessToken.objects.filter(vendor=vendor, is_active=True).update(is_active=False)
+
+        VendorApprovalHistory.objects.create(
+            vendor=vendor,
+            level_order=acted_level_order,
+            actor=actor,
+            actor_role_snapshot=_role_name(actor),
+            action="rejected",
+            previous_status=previous_status,
+            new_status="rejected",
+            comments=reason,
+        )
+    return vendor
+
+
+def reopen_rejected_vendor(vendor, actor):
+    """Re-invite after a rejection: the vendor can edit and resubmit, and the approval run starts
+    again from the first level. The rejection stays on record in the approval history."""
+    with transaction.atomic():
+        instance = VendorApprovalInstance.objects.select_for_update().filter(vendor=vendor).first()
+        if instance:
+            first = instance.resolved_config.levels.order_by("level_order").first()
+            instance.current_level_order = first.level_order if first else None
+            instance.completed_at = None
+            instance.save(update_fields=["current_level_order", "completed_at", "last_action_at"])
+        vendor.status = "invited"
+        vendor.save(update_fields=["status"])
+        VendorApprovalHistory.objects.create(
+            vendor=vendor,
+            actor=actor,
+            actor_role_snapshot=_role_name(actor),
+            action="invited",
+            previous_status="rejected",
+            new_status="invited",
+            comments="Re-invited after rejection",
+        )
+
+
+def default_approver_accounts():
+    """Who approves when a level names no approver user/role: users whose role holds
+    vendor.approve, plus superusers - the same people user_is_authorized_for_level() lets act."""
+    from core.activity import users_with_permission
+
+    return users_with_permission("vendor.approve")
+
+
+def onboarding_completed_recipient_accounts(vendor):
+    """Who hears that a vendor completed onboarding: the admin who invited the vendor, or - when
+    nobody is recorded or they have no email - the vendor admins (vendor.approve holders and
+    superusers, see default_approver_accounts)."""
+    inviter = vendor.created_by
+    if inviter and inviter.is_active and inviter.email:
+        return [inviter]
+    return [a for a in default_approver_accounts() if a.email]
+
+
 def user_is_authorized_for_level(user, level):
     if level is None:
         return False
@@ -336,4 +424,6 @@ def level_recipient_accounts(level):
         return [level.approver_user]
     if level.approver_role:
         return list(level.approver_role.users.all())
-    return []
+    # No approver assigned (e.g. the seeded default chain): tell everyone who may approve,
+    # instead of nobody (which left submissions unannounced).
+    return default_approver_accounts()

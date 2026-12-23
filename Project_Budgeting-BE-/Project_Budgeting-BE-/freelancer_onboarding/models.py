@@ -198,6 +198,10 @@ class Freelancer(models.Model):
     # editable=False would silently drop this from PATCH (same gotcha noted
     # on Vendor.last_saved_step).
     last_saved_step = models.PositiveSmallIntegerField(default=1)
+    # Steps finished with "Save & Next" (kyc.STEP_KEYS), in wizard order. A step shows a
+    # green tick only when it is listed here AND it still has no open submission issue -
+    # never just because its fields happen to be valid (an all-optional step is valid empty).
+    completed_onboarding_steps = models.JSONField(default=list, blank=True)
     # Hides a freelancer from the default Freelancers list/tabs without
     # deleting it - purely a visibility flag, independent of the onboarding
     # `status` workflow state (mirrors Vendor.is_archived).

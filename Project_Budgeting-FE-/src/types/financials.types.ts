@@ -10,6 +10,8 @@ export interface ExpensePayment {
     payment_date: string;
     amount: number;
     payment_method: string;
+    /** Label for payment_method (e.g. "Bank Transfer"), from the API. */
+    payment_method_display?: string;
     reference_no: string;
     created_at: string;
 }

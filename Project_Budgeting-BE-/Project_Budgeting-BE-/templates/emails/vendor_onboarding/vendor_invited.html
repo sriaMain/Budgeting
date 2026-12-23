@@ -1,29 +1,32 @@
 {% extends "emails/vendor_onboarding/_layout.html" %}
 
-{% block title %}Vendor Onboarding Request – {{ vendor_name }}{% endblock %}
-{% block preheader %}You're invited to complete vendor onboarding with {{ company_name }}.{% endblock %}
-{% block heading %}Vendor Onboarding Request{% endblock %}
+{% block title %}Invitation to Complete Vendor Onboarding – {{ company_short_name }}{% endblock %}
+{% block preheader %}{{ company_short_name }} has invited you to complete your vendor registration.{% endblock %}
+{% block heading %}Invitation to Complete Vendor Onboarding{% endblock %}
 
 {% block body %}
-<p style="margin:0 0 16px;">Dear {{ vendor_contact_name }},</p>
-<p style="margin:0 0 16px;">We are pleased to invite <strong>{{ vendor_name }}</strong> to complete the vendor onboarding process with {{ company_name }}.</p>
-<p style="margin:0 0 16px;">Please provide the required company information, compliance details, banking information, and supporting documents through our secure vendor onboarding portal.</p>
+<p style="margin:0 0 16px;">Dear {{ vendor_name }},</p>
+<p style="margin:0 0 16px;">{{ company_short_name }} invites you to complete your vendor registration process.</p>
+<p style="margin:0 0 16px;">Please click the link below to complete your vendor onboarding form:</p>
+{% if invitation_message %}
+<div style="margin:0 0 18px;padding:12px 16px;background-color:#f9fafb;border-left:3px solid #2563eb;border-radius:4px;">
+  <p style="margin:0 0 4px;font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase;letter-spacing:.04em;">Message from {{ company_short_name }}</p>
+  <p style="margin:0;white-space:pre-line;">{{ invitation_message }}</p>
+</div>
+{% endif %}
 
-{% include "emails/vendor_onboarding/_vendor_info_card.html" %}
-
-<p style="margin:22px 0 8px;font-weight:700;color:#111827;">Please complete the following:</p>
-<ul style="margin:0 0 22px;padding-left:20px;">
-  <li style="margin-bottom:6px;">Vendor Information</li>
-  <li style="margin-bottom:6px;">Tax &amp; KYC (with supporting documents)</li>
-  <li style="margin-bottom:6px;">Banking Details</li>
-  <li style="margin-bottom:6px;">Contract / Commercial Information</li>
-  <li>Submit for Final Approval</li>
-</ul>
-
-<p style="text-align:center;margin:0 0 22px;">
+<p style="text-align:center;margin:8px 0 24px;">
   <a href="{{ secure_vendor_url }}" style="display:inline-block;background-color:#2563eb;color:#ffffff;text-decoration:none;padding:13px 32px;border-radius:6px;font-weight:700;font-size:14px;font-family:Arial,Helvetica,sans-serif;">Complete Vendor Onboarding</a>
 </p>
 
-<p style="margin:0 0 16px;">You can save your progress and return later using the same secure link. No account creation or login is required.</p>
+<p style="margin:0 0 20px;">Please provide the required business information, identity details, address, banking information, commercial details and supporting documents.</p>
+
+{% include "emails/vendor_onboarding/_vendor_info_card.html" %}
+
+<p style="margin:20px 0 16px;">No account or login is needed, and you can save your progress and return later using the same link.{% if link_expires_on %} This link is personal to you and expires on <strong>{{ link_expires_on }}</strong>.{% endif %}</p>
+<p style="margin:0 0 20px;">Thank you,<br>{{ company_short_name }} Team</p>
 <p style="margin:0;font-size:12px;color:#9ca3af;">If the button above doesn't work, copy and paste this link into your browser:<br><span style="word-break:break-all;">{{ secure_vendor_url }}</span></p>
+{% endblock %}
+{% block footer %}
+<p style="margin:0;">If you have any questions regarding this request, please contact the person or team who initiated your vendor onboarding.</p>
 {% endblock %}

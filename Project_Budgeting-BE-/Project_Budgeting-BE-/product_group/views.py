@@ -16,6 +16,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import IsAuthenticated, AllowAny
+from .drafts import DRAFT, SUBMITTED_STATUS, can_manage_draft, drafts_for
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from django.core.mail import send_mail
 from django.conf import settings
@@ -244,7 +245,7 @@ class ProductServiceRelatedView(APIView):
         if not Product_Services.objects.filter(pk=pk).exists():
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
 
-        quotes = (Quote.objects.filter(items__product_service_id=pk).distinct()
+        quotes = (Quote.objects.filter(items__product_service_id=pk).exclude(status=DRAFT).distinct()
                   .select_related('client').order_by('-date_of_issue', '-quote_no'))
         invoices = (Invoice.objects.filter(items__product_service_id=pk).distinct()
                     .select_related('client').order_by('-issue_date', '-id'))
@@ -697,7 +698,8 @@ from core.currency_utils import convert_to_inr
 
 
 class PipelineDataAPIView(APIView):
-    permission_classes = [AllowAny]
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     ALL_STAGES = [
         "Oppurtunity",
@@ -710,10 +712,11 @@ class PipelineDataAPIView(APIView):
     ]
 
     def get_base_queryset(self, request):
+        # Drafts are outside the sales pipeline: no stage, no counts, no totals.
         queryset = Quote.objects.select_related(
             "client",
             "project__budget"
-        ).all()
+        ).exclude(status=DRAFT)
 
         clients = request.query_params.getlist("client")
         search = request.query_params.get("search")
@@ -834,6 +837,8 @@ class PipelineDataAPIView(APIView):
             })
 
         return Response({
+            # Shown on the Pipeline page's Drafts button (the user's own drafts; admins: all).
+            "draft_count": drafts_for(request.user, Quote.objects.all()).count(),
             "stats": {
                 "total_quotes": total_quotes,
                 "revenue": round(total_revenue, 2),
@@ -849,13 +854,15 @@ class PipelineDataAPIView(APIView):
 from rest_framework.permissions import AllowAny
 from .models import QuoteItem
 class QuoteStatusChoicesView(APIView):
-    permission_classes = [AllowAny]
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
     def get(self, request):
-        choices = [{"value": c[0], "label": c[1]} for c in Quote.STATUS_CHOICES]
+        choices = [{"value": c[0], "label": c[1]} for c in Quote.STATUS_CHOICES if c[0] != DRAFT]
         return Response(choices)
     
 class QuoteItemUnitChoicesView(APIView):
-    permission_classes = [AllowAny]
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
     def get(self, request):
         choices = [{"value": c[0], "label": c[1]} for c in QuoteItem.UNIT_CHOICES]
         return Response(choices)
@@ -871,7 +878,7 @@ class QuoteListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        quotes = Quote.objects.all().order_by('-date_of_issue')
+        quotes = Quote.objects.exclude(status=DRAFT).order_by('-date_of_issue')
         project_id = request.query_params.get('project')
         if project_id:
             quotes = quotes.filter(linked_project_id=project_id)
@@ -882,7 +889,9 @@ class QuoteListCreateView(APIView):
         serializer = QuoteSerializer(data=request.data)
         if serializer.is_valid():
             # Pass the user from the request to the serializer's create method
-            serializer.save(created_by=request.user, author=request.user)
+            quote = serializer.save(created_by=request.user, author=request.user)
+            from core import activity
+            activity.quote_created(quote, request.user)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
@@ -896,9 +905,13 @@ class QuoteDetailView(APIView):
 
     def get_object(self, pk):
         try:
-            return Quote.objects.get(pk=pk)
+            quote = Quote.objects.get(pk=pk)
         except Quote.DoesNotExist:
             raise Http404
+        # Someone else's draft is private: answer as if it doesn't exist.
+        if quote.status == DRAFT and not can_manage_draft(self.request.user, quote):
+            raise Http404
+        return quote
 
     def get(self, request, pk):
         quote = self.get_object(pk)
@@ -986,7 +999,10 @@ class QuoteDetailView(APIView):
                     status=status.HTTP_400_BAD_REQUEST
                 )
 
-        serializer.save(modified_by=request.user)
+        from core import activity
+        before = activity.quote_snapshot(quote)
+        quote = serializer.save(modified_by=request.user)
+        activity.quote_updated(quote, request.user, before)
 
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -996,8 +1012,48 @@ class QuoteDetailView(APIView):
 
     def delete(self, request, pk):
         quote = self.get_object(pk)
+        # Only drafts can be deleted (by their creator or an admin - get_object hides the rest).
+        # A quote in the pipeline may have projects, invoices or POs, so it is closed or
+        # cancelled instead of deleted.
+        if quote.status != DRAFT:
+            return Response(
+                {"error": "Only draft quotations can be deleted. Cancel or close this quotation instead."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         quote.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class QuoteDraftListView(APIView):
+    """GET /quotes/drafts/ - the user's draft quotations (admins: every draft), newest change first."""
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .serializers import DraftQuoteSerializer
+        drafts = drafts_for(request.user, Quote.objects.select_related("client", "created_by"))
+        return Response(DraftQuoteSerializer(drafts, many=True).data)
+
+
+class QuoteSubmitView(QuoteDetailView):
+    """POST /quotes/<pk>/submit/ - move a draft into the pipeline at Opportunity.
+
+    Runs the same checks as Save Quotation on the saved draft (name, dates, client,
+    at least one line, a future end date); all its data is kept as is.
+    """
+    http_method_names = ["post", "options"]
+
+    def post(self, request, pk):
+        quote = self.get_object(pk)
+        if quote.status != DRAFT:
+            return Response({"error": "Only a draft can be submitted."}, status=status.HTTP_400_BAD_REQUEST)
+        serializer = QuoteSerializer(quote, data={"status": SUBMITTED_STATUS}, partial=True)
+        serializer.is_valid(raise_exception=True)
+        from core import activity
+        before = activity.quote_snapshot(quote)
+        quote = serializer.save(modified_by=request.user)
+        activity.quote_updated(quote, request.user, before)
+        return Response(serializer.data, status=status.HTTP_200_OK)
 
 
 
@@ -1023,6 +1079,12 @@ class SendQuoteEmailView(APIView):
     
     def post(self, request, pk):
         quote = self.get_object(pk)
+
+        if quote.status == DRAFT:
+            return Response(
+                {"error": "A draft can't be sent. Submit it to the pipeline first."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         if not quote.client or not quote.client.email:
             return Response(
@@ -1137,7 +1199,9 @@ def generate_quote_pdf(quote):
 
 # CBV for PDF Invoice Download
 class QuoteInvoiceDownloadView(APIView):
-    permission_classes = []  # Public access
+    # Was public: anyone could download any quote by guessing its id.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def get(self, request, pk):
         from django.http import HttpResponse
@@ -1145,6 +1209,8 @@ class QuoteInvoiceDownloadView(APIView):
         from django.shortcuts import get_object_or_404
 
         quote = get_object_or_404(Quote, pk=pk)
+        if quote.status == DRAFT and not can_manage_draft(request.user, quote):
+            raise Http404
         pdf_file = generate_quote_pdf(quote)
         response = HttpResponse(pdf_file, content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="quote_{quote.quote_no}.pdf"'

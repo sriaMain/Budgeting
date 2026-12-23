@@ -19,6 +19,10 @@ import type {
   VendorAuditLogEntry,
   VendorSectionsPayload,
   VendorDocumentUploadOptions,
+  InviteVendorPayload,
+  EmailDelivery,
+  NotificationEmailOutcome,
+  VendorEmailHistoryEntry,
 } from "../types/vendorOnboarding.types";
 
 const BASE = "/vendor-onboarding";
@@ -49,8 +53,36 @@ export const raiseVendorRequest = async (payload: RaiseVendorRequestPayload): Pr
   return res.data;
 };
 
-export const resendInvite = async (id: number): Promise<void> => {
-  await axiosInstance.post(`${BASE}/vendors/${id}/resend-invite/`);
+export const inviteVendor = async (
+  payload: InviteVendorPayload
+): Promise<VendorOnboardingDetail & { email_delivery: EmailDelivery; email_error?: string }> => {
+  const res = await axiosInstance.post(`${BASE}/vendors/invite/`, payload);
+  return res.data;
+};
+
+/** Rotates the link and re-sends the invitation (re-opens a rejected vendor for resubmission). */
+/** Issues a new link (the old one stops working) and emails it. Pass `email` to correct the
+ * vendor's address first - the server validates it and saves it on the vendor. */
+export const resendInvite = async (
+  id: number,
+  email?: string,
+): Promise<{ detail: string; email_status: EmailDelivery; email_error?: string; email?: string; email_changed?: boolean }> => {
+  const res = await axiosInstance.post(`${BASE}/vendors/${id}/resend-invite/`, email ? { email } : {});
+  return res.data;
+};
+
+/** Toast text for an invitation email the server could not deliver. `reason` is the backend's
+ * safe explanation (e.g. "The mail server rejected the sending account's sign-in ...") - it never
+ * contains credentials or the invitation link. */
+export const invitationEmailFailedMessage = (email: string | null | undefined, reason?: string, prefix = '') => {
+  const target = email ? ` to ${email}` : '';
+  const why = reason ? ` Reason: ${reason}.` : ' Check the email settings.';
+  return `${prefix}The invitation email${target} could not be sent.${why} Once fixed, use Resend Invitation.`;
+};
+
+export const rejectVendor = async (id: number, reason: string): Promise<VendorOnboardingDetail> => {
+  const res = await axiosInstance.post(`${BASE}/vendors/${id}/reject/`, { reason });
+  return res.data;
 };
 
 export const archiveVendor = async (id: number): Promise<VendorOnboardingDetail> => {
@@ -145,14 +177,48 @@ export const getSubmissionVersions = async (id: number): Promise<VendorSubmissio
   return res.data;
 };
 
-export const listApprovalQueue = async (): Promise<VendorOnboardingDetail[]> => {
-  const res = await axiosInstance.get(`${BASE}/approvals/queue/`);
+/** Pending (default): awaiting the user's approval. 'approved' / 'rejected': decided vendors. */
+export const listApprovalQueue = async (status?: 'approved' | 'rejected'): Promise<VendorOnboardingDetail[]> => {
+  const res = await axiosInstance.get(`${BASE}/approvals/queue/`, { params: status ? { status } : undefined });
   return res.data;
 };
 
 export const approveVendor = async (id: number, comments = ""): Promise<VendorOnboardingDetail> => {
   const res = await axiosInstance.post(`${BASE}/vendors/${id}/approve/`, { comments });
   return res.data;
+};
+
+/** Sends the approval email to an approved vendor again (vendor only; once a minute). A failed
+ * send comes back as an error (502) with notification_email.status 'failed'. */
+export const resendApprovalEmail = async (id: number): Promise<{ message: string; notification_email: NotificationEmailOutcome }> => {
+  const res = await axiosInstance.post(`${BASE}/vendors/${id}/resend-approval-email/`);
+  return res.data;
+};
+
+export const getEmailHistory = async (id: number): Promise<VendorEmailHistoryEntry[]> => {
+  const res = await axiosInstance.get(`${BASE}/vendors/${id}/email-history/`);
+  return res.data;
+};
+
+/** The admin toast for a decision email's real outcome. Never claims an email went out unless
+ * the mail server accepted it. */
+export const decisionEmailToast = (
+  outcome: NotificationEmailOutcome | undefined,
+  done: string,
+  emailWord = 'notification',
+): { kind: 'success' | 'warning'; text: string } => {
+  switch (outcome?.status) {
+    case 'sent':
+      return { kind: 'success', text: `${done} The vendor has been emailed.` };
+    case 'failed':
+      return { kind: 'warning', text: `${done.replace(/\.$/, '')}, but the ${emailWord} email could not be sent. Please retry sending the email.` };
+    case 'not_sent':
+      return { kind: 'warning', text: `${done} No email was sent - the vendor has no email address.` };
+    case 'queued':
+      return { kind: 'success', text: `${done} The ${emailWord} email is being sent.` };
+    default:
+      return { kind: 'success', text: done };
+  }
 };
 
 export const requestVendorChanges = async (

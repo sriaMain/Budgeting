@@ -74,6 +74,15 @@ def send_task_assignment_email(task_id, user_id):
 
 
 @shared_task
+def check_overdue_tasks():
+    """Every few minutes (myproject/celery.py): assigned tasks past their due date and time that
+    aren't completed are marked overdue; the assignee gets one in-app notification and one email
+    (Project/overdue.py)."""
+    from Project.overdue import check_overdue_tasks as run_check
+    return run_check()
+
+
+@shared_task
 def auto_update_statuses():
     """Hourly (myproject/celery.py): ended resource assignments -> Completed, milestones follow
     their resources. The screens also run this when they load (Project/status_automation.py)."""
@@ -187,25 +196,30 @@ def check_running_timers():
             formatted_exceeded = format_seconds(exceeded_by_seconds)
             
             channel_layer = get_channel_layer()
-            async_to_sync(channel_layer.group_send)(
-                f"user_{user.id}",
-                {
-                    "type": "timer_event",
-                    "data": {
-                        "event": "TASK_AUTO_STOPPED",
-                        "task_id": task.id,
-                        "task_title": task.title,
-                        "allocated_hours": allocated_hours,
-                        "total_seconds": final_seconds,
-                        "exceeded_by_seconds": exceeded_by_seconds,
-                        "stop_reason": "AUTO",
-                        "stopped_at": timezone.now().isoformat(),
-                        "formatted_time": formatted_total,
-                        "formatted_exceeded": formatted_exceeded,
-                        "running": False,
-                        "timesheet_updated": True,
-                        "hours_logged": float(hours_to_add),
-                        "message": "Task automatically stopped because allocated time was exceeded."
+            # The DB work above is done; a Redis outage must not abort the rest of
+            # this run (other users' timers) - it only loses the live notification.
+            try:
+                async_to_sync(channel_layer.group_send)(
+                    f"user_{user.id}",
+                    {
+                        "type": "timer_event",
+                        "data": {
+                            "event": "TASK_AUTO_STOPPED",
+                            "task_id": task.id,
+                            "task_title": task.title,
+                            "allocated_hours": allocated_hours,
+                            "total_seconds": final_seconds,
+                            "exceeded_by_seconds": exceeded_by_seconds,
+                            "stop_reason": "AUTO",
+                            "stopped_at": timezone.now().isoformat(),
+                            "formatted_time": formatted_total,
+                            "formatted_exceeded": formatted_exceeded,
+                            "running": False,
+                            "timesheet_updated": True,
+                            "hours_logged": float(hours_to_add),
+                            "message": "Task automatically stopped because allocated time was exceeded."
+                        }
                     }
-                }
-            )
+                )
+            except Exception as exc:
+                print(f"WebSocket send failed (auto-stop, task {task.id}): {exc}")

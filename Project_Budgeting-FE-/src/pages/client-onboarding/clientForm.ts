@@ -228,7 +228,7 @@ export const isFormDirty = (form: ClientFormState, baseline: ClientFormState) =>
 
 const FIELD_STEP: Record<string, WizardStepKey> = {
   company_name: 'basic', client_type: 'basic', country: 'basic', currency: 'basic', contact_person: 'basic',
-  email: 'basic', mobile_number: 'basic', country_code: 'basic', tags: 'basic',
+  email: 'basic', mobile_number: 'basic', country_code: 'basic', tags: 'basic', pocs: 'basic',
   pan: 'identity', gstin: 'identity', registration_no: 'identity', tax_id: 'identity',
   authorised_signatory_name: 'identity', authorised_signatory_role: 'identity',
   address1: 'address', address2: 'address', city: 'address', state: 'address', postal_code: 'address',
@@ -242,6 +242,15 @@ const FIELD_STEP: Record<string, WizardStepKey> = {
 };
 
 export const WIZARD_STEP_ORDER: WizardStepKey[] = ['basic', 'identity', 'address', 'banking', 'commercials', 'documents', 'review'];
+
+/** Steps the user finishes with "Save & next" (Company.completed_onboarding_steps). */
+export const COMPLETABLE_STEPS: WizardStepKey[] = ['basic', 'identity', 'address', 'banking', 'commercials', 'documents'];
+
+export const POC_REQUIRED_MESSAGE = 'Add at least one point of contact.';
+
+/** Adds a step to the finished list, kept in wizard order. */
+export const withCompletedStep = (done: WizardStepKey[] | undefined, step: WizardStepKey): WizardStepKey[] =>
+  COMPLETABLE_STEPS.filter((s) => s === step || (done ?? []).includes(s));
 
 /** The wizard step that shows an API field (or document category). */
 export function stepForField(field: string, documentCategories: string[] = []): WizardStepKey | null {

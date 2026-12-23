@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import toast from 'react-hot-toast';
-import { Info, Search, X } from 'lucide-react';
 import { Drawer } from './Drawer';
 import { Tabs } from './Tabs';
 import {
@@ -10,29 +9,19 @@ import {
 import { parseApiErrors } from '../utils/parseApiErrors';
 import { formatDateTime } from '../utils/date';
 import {
-  DELIVERY_TEAM_LABELS, DELIVERY_TYPES, ENGAGEMENT_LABELS, PROCUREMENT_LABELS,
-  createCatalogItem, getCatalogTaxes, getResourceOptions, getUnitsOfMeasure, getVendorOptions, kindOf, updateCatalogItem,
+  ENGAGEMENT_LABELS, PAYMENT_TYPE_LABELS, PROCUREMENT_LABELS,
+  createCatalogItem, getCatalogTaxes, getUnitsOfMeasure, getVendorOptions, kindOf, normalizeProcurementType, updateCatalogItem,
   type CatalogItem, type CatalogItemInput, type CatalogKind, type CatalogPermissions, type CatalogTax,
-  type DeliveryTeamType, type EngagementType, type InvoicingPolicy, type ProcurementType, type ProductType,
-  type ResourceOptions, type ServiceDeliveryType, type UnitOfMeasure, type VendorOption,
+  type EngagementType, type InvoicingPolicy, type PaymentType, type ProcurementType, type ProductType,
+  type UnitOfMeasure, type VendorOption,
 } from '../services/catalog';
 
-type TabKey = 'basic' | 'sales' | 'cost' | 'resource' | 'additional';
+// Services: Basic Information, Sales, Additional Information. Products also have the Purchase ('cost') tab.
+type TabKey = 'basic' | 'sales' | 'cost' | 'additional';
 
 const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AUD', 'CAD', 'SGD', 'JPY'];
 // Units a service can be priced in (Fixed Price / Hour / Day / Month / Unit).
 const SERVICE_UNIT_CODES = ['fixed', 'hours', 'days', 'months', 'pieces'];
-
-// What a delivery type implies, so picking one pre-selects sensible defaults.
-const DELIVERY_DEFAULTS: Record<Exclude<ServiceDeliveryType, ''>, { unit: string; engagement: EngagementType }> = {
-  fixed_price: { unit: 'fixed', engagement: 'fixed' },
-  milestone: { unit: 'fixed', engagement: 'fixed' },
-  time_material: { unit: 'hours', engagement: 'time_and_material' },
-  hourly: { unit: 'hours', engagement: 'time_and_material' },
-  daily: { unit: 'days', engagement: 'time_and_material' },
-  retainer: { unit: 'months', engagement: '' },
-  subscription: { unit: 'months', engagement: '' },
-};
 
 interface FormState {
   name: string;
@@ -40,7 +29,6 @@ interface FormState {
   productType: ProductType;
   shortDescription: string;
   description: string;
-  deliveryType: ServiceDeliveryType;
   isActive: boolean;
   internalNotes: string;
   // sales
@@ -52,11 +40,12 @@ interface FormState {
   salesTaxId: string;
   invoicingPolicy: InvoicingPolicy;
   paymentTerms: string;
+  paymentType: PaymentType;
   engagement: EngagementType;
   contractMonths: string;
-  // purchase / cost
-  canBePurchased: boolean;
   procurementType: ProcurementType;
+  // purchase (products only)
+  canBePurchased: boolean;
   vendorId: string;
   vendorReference: string;
   costPrice: string;
@@ -64,18 +53,10 @@ interface FormState {
   purchaseUomId: string;
   purchaseTaxId: string;
   purchaseDescription: string;
-  // resource & delivery
-  department: string;
-  designations: string[];
-  costRate: string;
-  billingRate: string;
-  estimatedHours: string;
-  teamType: DeliveryTeamType;
 }
 
 const str = (v: number | string | null | undefined) => (v === null || v === undefined ? '' : String(v));
 const idOrNull = (v: string) => (v === '' ? null : Number(v));
-const numOrNull = (v: string) => (v.trim() === '' ? null : v.trim());
 const isMoney = (v: string) => /^\d+(\.\d{1,2})?$/.test(v.trim());
 const isOptionalMoney = (v: string) => v.trim() === '' || isMoney(v);
 // Amount fields start empty (the "0.00" shows as a placeholder); a blank amount is saved as 0.
@@ -87,7 +68,6 @@ const fromItem = (item: CatalogItem | null, kind: CatalogKind): FormState => ({
   productType: item?.product_type ?? (kind === 'service' ? 'service' : 'digital'),
   shortDescription: item?.short_description ?? '',
   description: item?.description ?? '',
-  deliveryType: item?.service_delivery_type ?? '',
   isActive: item?.is_active ?? true,
   internalNotes: item?.internal_notes ?? '',
   canBeSold: item?.can_be_sold ?? true,
@@ -98,10 +78,11 @@ const fromItem = (item: CatalogItem | null, kind: CatalogKind): FormState => ({
   salesTaxId: str(item?.sales_tax),
   invoicingPolicy: item?.invoicing_policy ?? 'ordered',
   paymentTerms: str(item?.payment_terms_days),
+  paymentType: item?.payment_type ?? '',
   engagement: item?.default_engagement_type ?? '',
   contractMonths: str(item?.default_contract_months),
   canBePurchased: item?.can_be_purchased ?? false,
-  procurementType: item?.procurement_type ?? '',
+  procurementType: normalizeProcurementType(item?.procurement_type),
   vendorId: str(item?.preferred_vendor),
   vendorReference: item?.vendor_reference ?? '',
   costPrice: amountOrEmpty(item?.cost_price),
@@ -109,24 +90,17 @@ const fromItem = (item: CatalogItem | null, kind: CatalogKind): FormState => ({
   purchaseUomId: str(item?.purchase_uom),
   purchaseTaxId: str(item?.purchase_tax),
   purchaseDescription: item?.purchase_description ?? '',
-  department: item?.department_name ?? '',
-  designations: item?.suggested_designations ?? [],
-  costRate: str(item?.default_cost_rate),
-  billingRate: str(item?.default_billing_rate),
-  estimatedHours: str(item?.estimated_hours),
-  teamType: item?.delivery_team_type ?? '',
 });
 
 // Which tab each server-side field lives on, so a validation error opens the right tab.
 const FIELD_TAB: Record<string, TabKey> = {
   product_service_name: 'basic', internal_reference: 'basic', product_type: 'basic', product_group: 'basic',
-  short_description: 'basic', description: 'basic', service_delivery_type: 'basic',
+  short_description: 'basic', description: 'basic',
   sales_price: 'sales', currency: 'sales', uom: 'sales', default_discount_percent: 'sales', sales_tax: 'sales',
-  invoicing_policy: 'sales', payment_terms_days: 'sales', default_engagement_type: 'sales', default_contract_months: 'sales',
+  invoicing_policy: 'sales', payment_terms_days: 'sales', payment_type: 'sales', default_engagement_type: 'sales',
+  default_contract_months: 'sales', procurement_type: 'sales',
   cost_price: 'cost', cost_currency: 'cost', purchase_uom: 'cost', purchase_tax: 'cost', purchase_description: 'cost',
-  preferred_vendor: 'cost', vendor_reference: 'cost', procurement_type: 'cost',
-  department_name: 'resource', suggested_designations: 'resource', default_cost_rate: 'resource',
-  default_billing_rate: 'resource', estimated_hours: 'resource', delivery_team_type: 'resource',
+  preferred_vendor: 'cost', vendor_reference: 'cost',
   internal_notes: 'additional',
 };
 
@@ -151,12 +125,10 @@ const ProductServiceDrawer: React.FC<Props> = ({
   const [tab, setTab] = useState<TabKey>('basic');
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSaving, setIsSaving] = useState(false);
-  const [designationQuery, setDesignationQuery] = useState('');
 
   const [units, setUnits] = useState<UnitOfMeasure[]>([]);
   const [taxes, setTaxes] = useState<CatalogTax[]>([]);
   const [vendors, setVendors] = useState<VendorOption[]>([]);
-  const [resources, setResources] = useState<ResourceOptions>({ departments: [], designations: [] });
   const [mastersLoaded, setMastersLoaded] = useState(false);
 
   // Reset the form each time the drawer opens for a (different) item.
@@ -168,7 +140,6 @@ const ProductServiceDrawer: React.FC<Props> = ({
       setForm(fromItem(item, kind));
       setTab('basic');
       setErrors({});
-      setDesignationQuery('');
     }
   }
 
@@ -177,14 +148,13 @@ const ProductServiceDrawer: React.FC<Props> = ({
     let cancelled = false;
     (async () => {
       try {
-        const [u, t, v, r] = await Promise.all([
+        const [u, t, v] = await Promise.all([
           getUnitsOfMeasure(),
           getCatalogTaxes(),
           getVendorOptions().catch(() => [] as VendorOption[]),
-          getResourceOptions().catch(() => ({ departments: [], designations: [] } as ResourceOptions)),
         ]);
         if (cancelled) return;
-        setUnits(u); setTaxes(t); setVendors(v); setResources(r); setMastersLoaded(true);
+        setUnits(u); setTaxes(t); setVendors(v); setMastersLoaded(true);
       } catch {
         if (!cancelled) toast.error('Could not load units and taxes. Please try again.');
       }
@@ -193,28 +163,11 @@ const ProductServiceDrawer: React.FC<Props> = ({
   }, [isOpen, mastersLoaded]);
 
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) => setForm((f) => ({ ...f, [key]: value }));
-  const unitIdFor = (code: string) => str(units.find((u) => u.code === code)?.id);
-
-  const chooseDeliveryType = (value: ServiceDeliveryType) => {
-    setForm((f) => {
-      const next = { ...f, deliveryType: value };
-      if (!value) return next;
-      const prev = f.deliveryType ? DELIVERY_DEFAULTS[f.deliveryType] : null;
-      const d = DELIVERY_DEFAULTS[value];
-      // Only replace a unit / project type the user hasn't changed from the previous default.
-      if (!f.uomId || (prev && f.uomId === unitIdFor(prev.unit))) next.uomId = unitIdFor(d.unit) || f.uomId;
-      if (!f.engagement || (prev && f.engagement === prev.engagement)) next.engagement = d.engagement;
-      return next;
-    });
-  };
-
   const tabs: { key: TabKey; label: string }[] = isService
     ? [
       { key: 'basic', label: 'Basic Information' },
       { key: 'sales', label: 'Sales' },
-      { key: 'cost', label: 'Purchase / Cost' },
-      { key: 'resource', label: 'Resource & Delivery' },
-      { key: 'additional', label: 'Additional' },
+      { key: 'additional', label: 'Additional Information' },
     ]
     : [
       { key: 'basic', label: 'Basic Information' },
@@ -231,16 +184,11 @@ const ProductServiceDrawer: React.FC<Props> = ({
   const salesTaxes = usable(taxes, form.salesTaxId).filter((t) => t.scope !== 'purchase' || String(t.id) === form.salesTaxId);
   const purchaseTaxes = usable(taxes, form.purchaseTaxId).filter((t) => t.scope !== 'sale' || String(t.id) === form.purchaseTaxId);
 
-  const dt = form.deliveryType;
-  const showContract = dt === 'retainer' || dt === 'subscription' || dt === 'time_material';
-  const showEstimate = !dt || dt === 'fixed_price' || dt === 'milestone' || dt === 'time_material';
-  const showBillingRate = dt === 'time_material' || dt === 'hourly' || dt === 'daily';
   const selectedUnit = units.find((u) => String(u.id) === form.uomId)?.code;
   const priceLabel = !isService ? 'Sales Price'
     : selectedUnit === 'hours' ? 'Price per Hour'
       : selectedUnit === 'days' ? 'Price per Day'
-        : selectedUnit === 'months' ? 'Monthly Price'
-          : dt === 'fixed_price' || dt === 'milestone' ? 'Starting / Project Price' : 'Sales Price';
+        : selectedUnit === 'months' ? 'Monthly Price' : 'Sales Price';
 
   const margin = useMemo(() => {
     const sale = Number(form.salesPrice), cost = Number(form.costPrice);
@@ -253,14 +201,9 @@ const ProductServiceDrawer: React.FC<Props> = ({
     if (!form.name.trim()) e.product_service_name = `Enter the ${isService ? 'service' : 'product'} name.`;
     if (form.canBeSold && !isOptionalMoney(form.salesPrice)) e.sales_price = 'Enter a price of 0 or more (up to 2 decimals).';
     if (form.canBeSold && !(isOptionalMoney(form.discount) && Number(form.discount || 0) <= 100)) e.default_discount_percent = 'Enter 0 to 100.';
-    if (form.paymentTerms.trim() && !(/^\d+$/.test(form.paymentTerms.trim()) && Number(form.paymentTerms) <= 365)) e.payment_terms_days = 'Enter whole days, 0 to 365.';
+    if (!isService && form.paymentTerms.trim() && !(/^\d+$/.test(form.paymentTerms.trim()) && Number(form.paymentTerms) <= 365)) e.payment_terms_days = 'Enter whole days, 0 to 365.';
     if (form.contractMonths.trim() && !(/^\d+$/.test(form.contractMonths.trim()) && Number(form.contractMonths) <= 120)) e.default_contract_months = 'Enter whole months, 0 to 120.';
-    if (form.canBePurchased && !isOptionalMoney(form.costPrice)) e.cost_price = 'Enter a cost of 0 or more (up to 2 decimals).';
-    if (isService) {
-      if (!isOptionalMoney(form.costRate)) e.default_cost_rate = 'Enter an amount, e.g. 800.00';
-      if (!isOptionalMoney(form.billingRate)) e.default_billing_rate = 'Enter an amount, e.g. 1500.00';
-      if (!isOptionalMoney(form.estimatedHours)) e.estimated_hours = 'Enter hours, e.g. 120';
-    }
+    if (!isService && form.canBePurchased && !isOptionalMoney(form.costPrice)) e.cost_price = 'Enter a cost of 0 or more (up to 2 decimals).';
     return e;
   };
 
@@ -302,31 +245,28 @@ const ProductServiceDrawer: React.FC<Props> = ({
       default_discount_percent: isMoney(form.discount) ? form.discount.trim() : '0.00',
       sales_tax: idOrNull(form.salesTaxId),
       invoicing_policy: form.invoicingPolicy,
-      payment_terms_days: form.paymentTerms.trim() ? Number(form.paymentTerms) : null,
-      can_be_purchased: form.canBePurchased,
-      cost_price: isMoney(form.costPrice) ? form.costPrice.trim() : '0.00',
-      cost_currency: form.costCurrency,
-      purchase_uom: idOrNull(form.purchaseUomId),
-      purchase_tax: idOrNull(form.purchaseTaxId),
-      purchase_description: form.purchaseDescription,
-      preferred_vendor: idOrNull(form.vendorId),
-      vendor_reference: form.vendorReference.trim(),
-      procurement_type: form.procurementType,
     };
     if (isService) {
+      // Services no longer have Purchase / Cost or Resource & Delivery tabs: those fields are left
+      // out of the payload, so values saved on older services stay as they were.
       Object.assign(payload, {
-        service_delivery_type: form.deliveryType,
+        payment_type: form.paymentType,
+        procurement_type: form.procurementType,
         default_engagement_type: form.engagement,
-        default_contract_months: showContract && form.contractMonths.trim() ? Number(form.contractMonths) : null,
-        department_name: form.department,
-        suggested_designations: form.designations,
-        default_cost_rate: numOrNull(form.costRate),
-        default_billing_rate: numOrNull(form.billingRate),
-        estimated_hours: numOrNull(form.estimatedHours),
-        delivery_team_type: form.teamType,
+        default_contract_months: form.contractMonths.trim() ? Number(form.contractMonths) : null,
       });
     } else {
-      payload.service_delivery_type = '';
+      Object.assign(payload, {
+        payment_terms_days: form.paymentTerms.trim() ? Number(form.paymentTerms) : null,
+        can_be_purchased: form.canBePurchased,
+        cost_price: isMoney(form.costPrice) ? form.costPrice.trim() : '0.00',
+        cost_currency: form.costCurrency,
+        purchase_uom: idOrNull(form.purchaseUomId),
+        purchase_tax: idOrNull(form.purchaseTaxId),
+        purchase_description: form.purchaseDescription,
+        preferred_vendor: idOrNull(form.vendorId),
+        vendor_reference: form.vendorReference.trim(),
+      });
     }
 
     setIsSaving(true);
@@ -392,11 +332,6 @@ const ProductServiceDrawer: React.FC<Props> = ({
       {rows.map((t) => <option key={t.id} value={t.id}>{t.name} ({Number(t.rate)}%)</option>)}
     </select>
   );
-
-  const filteredDesignations = resources.designations
-    .filter((d) => !form.designations.includes(d))
-    .filter((d) => !designationQuery.trim() || d.toLowerCase().includes(designationQuery.trim().toLowerCase()))
-    .slice(0, 8);
 
   const noun = isService ? 'Service' : 'Product';
   const title = item ? `Edit ${noun}` : `Create ${noun}`;
@@ -499,28 +434,6 @@ const ProductServiceDrawer: React.FC<Props> = ({
                 <textarea id="ps-desc" rows={4} value={form.description} onChange={(e) => set('description', e.target.value)} className={input('description')}
                   placeholder="Scope / inclusions - pre-fills the quotation line description" />,
                 errors.description, 'Changing it later never alters saved quotations or invoices.')}
-              {isService && (
-                <div>
-                  <span className={drawerLabelClass}>Service Delivery Type</span>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {DELIVERY_TYPES.map((d) => (
-                      <button
-                        key={d.value}
-                        type="button"
-                        onClick={() => chooseDeliveryType(form.deliveryType === d.value ? '' : d.value)}
-                        aria-pressed={form.deliveryType === d.value}
-                        className={`text-left px-3 py-2 rounded-lg border text-sm transition-colors ${form.deliveryType === d.value
-                          ? 'border-blue-600 bg-blue-50 dark:bg-blue-500/10'
-                          : 'border-gray-200 hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800'}`}
-                      >
-                        <span className={`block font-medium ${form.deliveryType === d.value ? 'text-blue-700 dark:text-blue-300' : 'text-gray-800 dark:text-gray-200'}`}>{d.label}</span>
-                        <span className="block text-xs text-gray-500 dark:text-gray-400">{d.hint}</span>
-                      </button>
-                    ))}
-                  </div>
-                  <FieldError message={errors.service_delivery_type} />
-                </div>
-              )}
               {item && checkbox(form.isActive, (v) => set('isActive', v), 'Active', 'Archived items are hidden from pickers; documents that already use them are unaffected.')}
             </div>
           </DrawerSection>
@@ -546,9 +459,14 @@ const ProductServiceDrawer: React.FC<Props> = ({
                       <input id="ps-discount" inputMode="decimal" value={form.discount} onChange={(e) => set('discount', e.target.value)} className={input('default_discount_percent')} placeholder="0.00" />,
                       errors.default_discount_percent)}
                     {field('ps-stax', 'Sales Tax', taxSelect('ps-stax', form.salesTaxId, (v) => set('salesTaxId', v), salesTaxes, 'sales_tax'), errors.sales_tax)}
-                    {field('ps-terms', 'Payment Terms (days)',
-                      <input id="ps-terms" inputMode="numeric" value={form.paymentTerms} onChange={(e) => set('paymentTerms', e.target.value)} className={input('payment_terms_days')} placeholder="e.g. 30" />,
-                      errors.payment_terms_days)}
+                    {isService ? field('ps-ptype', 'Payment Type',
+                      <select id="ps-ptype" value={form.paymentType} onChange={(e) => set('paymentType', e.target.value as PaymentType)} className={input('payment_type')}>
+                        <option value="">Not set</option>
+                        {(Object.keys(PAYMENT_TYPE_LABELS) as Exclude<PaymentType, ''>[]).map((k) => <option key={k} value={k}>{PAYMENT_TYPE_LABELS[k]}</option>)}
+                      </select>, errors.payment_type)
+                      : field('ps-terms', 'Payment Terms (days)',
+                        <input id="ps-terms" inputMode="numeric" value={form.paymentTerms} onChange={(e) => set('paymentTerms', e.target.value)} className={input('payment_terms_days')} placeholder="e.g. 30" />,
+                        errors.payment_terms_days)}
                   </div>
                   {isService && (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -557,38 +475,34 @@ const ProductServiceDrawer: React.FC<Props> = ({
                           <option value="">Not set</option>
                           {(Object.keys(ENGAGEMENT_LABELS) as Exclude<EngagementType, ''>[]).map((k) => <option key={k} value={k}>{ENGAGEMENT_LABELS[k]}</option>)}
                         </select>, errors.default_engagement_type)}
-                      {showContract && field('ps-contract', 'Default Contract Duration (months)',
+                      {field('ps-contract', 'Default Contract Duration (months)',
                         <input id="ps-contract" inputMode="numeric" value={form.contractMonths} onChange={(e) => set('contractMonths', e.target.value)} className={input('default_contract_months')} placeholder="e.g. 12" />,
                         errors.default_contract_months)}
                     </div>
                   )}
                 </>
               )}
-            </div>
-          </DrawerSection>
-        )}
-
-        {tab === 'cost' && (
-          <DrawerSection>
-            <div className="space-y-4">
               {isService && (
-                <div className="flex gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-900 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-200">
-                  <Info className="w-4 h-4 flex-shrink-0 mt-0.5" />
-                  <span>Only <strong>external supplier / third-party</strong> costs go here. Internal employee cost comes from project resource costing, and project expenses are recorded on the project.</span>
-                </div>
-              )}
-              {checkbox(form.canBePurchased, (v) => set('canBePurchased', v),
-                isService ? 'External procurement required' : 'Can be purchased',
-                isService ? 'Leave off for services your own team delivers.' : 'Bought from vendors through purchase orders.')}
-              {form.canBePurchased && (
-                <>
-                  {isService && field('ps-proc', 'Procurement Type',
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  {field('ps-proc', 'Procurement Type',
                     <select id="ps-proc" value={form.procurementType} onChange={(e) => set('procurementType', e.target.value as ProcurementType)} className={input('procurement_type')}>
                       <option value="">Not set</option>
                       {(Object.keys(PROCUREMENT_LABELS) as Exclude<ProcurementType, ''>[]).map((k) => <option key={k} value={k}>{PROCUREMENT_LABELS[k]}</option>)}
                     </select>, errors.procurement_type)}
+                </div>
+              )}
+            </div>
+          </DrawerSection>
+        )}
+
+        {tab === 'cost' && !isService && (
+          <DrawerSection>
+            <div className="space-y-4">
+              {checkbox(form.canBePurchased, (v) => set('canBePurchased', v), 'Can be purchased', 'Bought from vendors through purchase orders.')}
+              {form.canBePurchased && (
+                <>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    {field('ps-vendor', isService ? 'Default Vendor (optional)' : 'Vendor',
+                    {field('ps-vendor', 'Vendor',
                       <select id="ps-vendor" value={form.vendorId} onChange={(e) => set('vendorId', e.target.value)} className={input('preferred_vendor')}>
                         <option value="">None</option>
                         {vendors.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
@@ -601,7 +515,7 @@ const ProductServiceDrawer: React.FC<Props> = ({
                       errors.vendor_reference)}
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    {field('ps-cost', isService ? 'Vendor Cost' : 'Cost Price',
+                    {field('ps-cost', 'Cost Price',
                       <input id="ps-cost" inputMode="decimal" value={form.costPrice} onChange={(e) => set('costPrice', e.target.value)} className={input('cost_price')} placeholder="0.00" />,
                       errors.cost_price)}
                     {field('ps-ccur', 'Cost Currency', currencySelect('ps-ccur', form.costCurrency, (v) => set('costCurrency', v)))}
@@ -612,70 +526,6 @@ const ProductServiceDrawer: React.FC<Props> = ({
                     <textarea id="ps-pdesc" rows={3} value={form.purchaseDescription} onChange={(e) => set('purchaseDescription', e.target.value)} className={drawerInputClass} placeholder="Text for purchase orders" />)}
                 </>
               )}
-            </div>
-          </DrawerSection>
-        )}
-
-        {tab === 'resource' && isService && (
-          <DrawerSection>
-            <div className="space-y-4">
-              <FieldHint>Used to suggest the right people when staffing a project. It never stops anyone else being assigned.</FieldHint>
-              {field('ps-dept', 'Linked Department',
-                <select id="ps-dept" value={form.department} onChange={(e) => set('department', e.target.value)} className={input('department_name')}>
-                  <option value="">None</option>
-                  {resources.departments.map((d) => <option key={d} value={d}>{d}</option>)}
-                  {form.department && !resources.departments.includes(form.department) && (
-                    <option value={form.department}>{form.department} (no longer in AIRA)</option>
-                  )}
-                </select>, errors.department_name,
-                resources.departments.length ? 'From AIRA HRMS employees.' : 'No departments yet - they appear once employees are fetched from AIRA HRMS.')}
-              <div>
-                <span className={drawerLabelClass}>Suggested Designations</span>
-                {form.designations.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 mb-2">
-                    {form.designations.map((d) => (
-                      <span key={d} className="inline-flex items-center gap-1 px-2 py-1 text-xs rounded-full bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-500/10 dark:text-blue-300 dark:border-blue-500/30">
-                        {d}
-                        <button type="button" onClick={() => set('designations', form.designations.filter((x) => x !== d))} aria-label={`Remove ${d}`}>
-                          <X className="w-3 h-3" />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-                <div className="relative">
-                  <input value={designationQuery} onChange={(e) => setDesignationQuery(e.target.value)}
-                    className={`${drawerInputClass} pl-8`} placeholder="Search AIRA designations..." aria-label="Search designations" />
-                  <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                </div>
-                {designationQuery.trim() && (
-                  <div className="mt-1 rounded-lg border border-gray-200 dark:border-gray-700 divide-y divide-gray-100 dark:divide-gray-800">
-                    {filteredDesignations.length ? filteredDesignations.map((d) => (
-                      <button key={d} type="button" onClick={() => { set('designations', [...form.designations, d]); setDesignationQuery(''); }}
-                        className="block w-full text-left px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-800">{d}</button>
-                    )) : <p className="px-3 py-1.5 text-sm text-gray-500">No matching designation.</p>}
-                  </div>
-                )}
-                <FieldError message={errors.suggested_designations} />
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {field('ps-team', 'Delivery Team',
-                  <select id="ps-team" value={form.teamType} onChange={(e) => set('teamType', e.target.value as DeliveryTeamType)} className={input('delivery_team_type')}>
-                    <option value="">Not set</option>
-                    {(Object.keys(DELIVERY_TEAM_LABELS) as Exclude<DeliveryTeamType, ''>[]).map((k) => <option key={k} value={k}>{DELIVERY_TEAM_LABELS[k]}</option>)}
-                  </select>, errors.delivery_team_type)}
-                {showEstimate && field('ps-hours', 'Estimated Delivery Hours',
-                  <input id="ps-hours" inputMode="decimal" value={form.estimatedHours} onChange={(e) => set('estimatedHours', e.target.value)} className={input('estimated_hours')} placeholder="e.g. 120" />,
-                  errors.estimated_hours)}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {field('ps-crate', 'Default Resource Cost Rate (per hour)',
-                  <input id="ps-crate" inputMode="decimal" value={form.costRate} onChange={(e) => set('costRate', e.target.value)} className={input('default_cost_rate')} placeholder="Optional" />,
-                  errors.default_cost_rate, 'Estimate only - actual staff cost comes from resource costing.')}
-                {showBillingRate && field('ps-brate', 'Default Billing Rate (per hour)',
-                  <input id="ps-brate" inputMode="decimal" value={form.billingRate} onChange={(e) => set('billingRate', e.target.value)} className={input('default_billing_rate')} placeholder="Optional" />,
-                  errors.default_billing_rate)}
-              </div>
             </div>
           </DrawerSection>
         )}

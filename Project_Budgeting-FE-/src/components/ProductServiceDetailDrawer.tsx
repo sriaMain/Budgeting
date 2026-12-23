@@ -5,7 +5,7 @@ import { StatusBadge } from './StatusBadge';
 import { CatalogIcon } from './CatalogIcon';
 import { formatDate, formatDateTime } from '../utils/date';
 import {
-  DELIVERY_TEAM_LABELS, ENGAGEMENT_LABELS, PROCUREMENT_LABELS, PRODUCT_TYPE_LABELS, deliveryLabel, getCatalogRelated, kindOf,
+  ENGAGEMENT_LABELS, PAYMENT_TYPE_LABELS, PRODUCT_TYPE_LABELS, getCatalogRelated, kindOf, procurementLabel,
   type CatalogItem, type CatalogPermissions, type CatalogRelated,
 } from '../services/catalog';
 
@@ -124,14 +124,11 @@ const ProductServiceDetailDrawer: React.FC<Props> = ({ isOpen, item, permissions
       <div className="space-y-5">
         <div className="flex items-start gap-3">
           <div className="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-300">
-            <CatalogIcon names={[item.product_service_name, item.short_description, item.service_delivery_type]} className="w-6 h-6" />
+            <CatalogIcon names={[item.product_service_name, item.short_description]} className="w-6 h-6" />
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-medium text-gray-700 dark:text-gray-300">{PRODUCT_TYPE_LABELS[item.product_type]}</span>
-              {isService && item.service_delivery_type && (
-                <span className="px-2 py-0.5 text-xs rounded-full bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300">{deliveryLabel(item.service_delivery_type)}</span>
-              )}
               <StatusBadge status={item.is_active ? 'active' : 'archived'} variant={item.is_active ? 'success' : 'neutral'} label={item.is_active ? 'Active' : 'Archived'} />
             </div>
             {item.short_description && <p className="mt-1 text-sm text-gray-600 dark:text-gray-400">{item.short_description}</p>}
@@ -150,38 +147,33 @@ const ProductServiceDetailDrawer: React.FC<Props> = ({ isOpen, item, permissions
               [isService ? 'Price' : 'Sales price', `${money(item.sales_price, item.currency)}${item.uom_name ? ` / ${item.uom_name}` : ''}`],
               ['Default discount', Number(item.default_discount_percent) ? `${Number(item.default_discount_percent)}%` : ''],
               ['Sales tax', item.sales_tax_name ? `${item.sales_tax_name}` : ''],
-              ['Payment terms', item.payment_terms_days !== null ? `${item.payment_terms_days} days` : ''],
+              isService
+                ? ['Payment type', item.payment_type ? PAYMENT_TYPE_LABELS[item.payment_type] : '']
+                : ['Payment terms', item.payment_terms_days !== null ? `${item.payment_terms_days} days` : ''],
               ['Default project type', item.default_engagement_type ? ENGAGEMENT_LABELS[item.default_engagement_type] : ''],
               ['Contract duration', item.default_contract_months ? `${item.default_contract_months} months` : ''],
             ]} />
           ) : <p className="text-sm text-gray-500 dark:text-gray-400">Not sold.</p>}
-        </Section>
-
-        <Section title={isService ? 'External cost' : 'Purchase'}>
-          {item.can_be_purchased ? (
-            <Facts rows={[
-              ['Procurement type', item.procurement_type ? PROCUREMENT_LABELS[item.procurement_type] : ''],
-              ['Vendor', item.preferred_vendor_name || ''],
-              ['Vendor reference', item.vendor_reference],
-              [isService ? 'Vendor cost' : 'Cost price', `${money(item.cost_price, item.cost_currency)}${item.purchase_uom_name ? ` / ${item.purchase_uom_name}` : ''}`],
-              ['Purchase tax', item.purchase_tax_name || ''],
-              ['Purchase description', item.purchase_description],
-            ]} />
-          ) : (
-            <p className="text-sm text-gray-500 dark:text-gray-400">{isService ? 'Delivered by the internal team - no external procurement.' : 'Not purchased.'}</p>
+          {isService && item.procurement_type && (
+            <div className="mt-2">
+              <Facts rows={[['Procurement type', procurementLabel(item.procurement_type)]]} />
+            </div>
           )}
         </Section>
 
-        {isService && (
-          <Section title="Resource & delivery">
-            <Facts rows={[
-              ['Department', item.department_name],
-              ['Suggested designations', item.suggested_designations?.length ? item.suggested_designations.join(', ') : ''],
-              ['Delivery team', item.delivery_team_type ? DELIVERY_TEAM_LABELS[item.delivery_team_type] : ''],
-              ['Estimated hours', item.estimated_hours ? `${Number(item.estimated_hours)} h` : ''],
-              ['Resource cost rate', item.default_cost_rate ? `${money(item.default_cost_rate)} / hour` : ''],
-              ['Billing rate', item.default_billing_rate ? `${money(item.default_billing_rate)} / hour` : ''],
-            ]} />
+        {!isService && (
+          <Section title="Purchase">
+            {item.can_be_purchased ? (
+              <Facts rows={[
+                ['Vendor', item.preferred_vendor_name || ''],
+                ['Vendor reference', item.vendor_reference],
+                ['Cost price', `${money(item.cost_price, item.cost_currency)}${item.purchase_uom_name ? ` / ${item.purchase_uom_name}` : ''}`],
+                ['Purchase tax', item.purchase_tax_name || ''],
+                ['Purchase description', item.purchase_description],
+              ]} />
+            ) : (
+              <p className="text-sm text-gray-500 dark:text-gray-400">Not purchased.</p>
+            )}
           </Section>
         )}
 

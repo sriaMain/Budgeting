@@ -1,5 +1,6 @@
 import React, { forwardRef } from 'react';
-import { useFieldDensity, COMPACT_LABEL, COMPACT_FIELD_PADDING } from './fieldDensity';
+import { useFieldDensity, COMPACT_LABEL, COMPACT_INPUT, COMPACT_INPUT_ERROR } from './fieldDensity';
+import { MODAL_INPUT_CLASS, MODAL_LABEL_CLASS } from './onboarding/fieldStyles';
 
 interface Option {
   value: string;
@@ -18,11 +19,14 @@ interface SelectFieldProps extends React.SelectHTMLAttributes<HTMLSelectElement>
 export const SelectField = forwardRef<HTMLSelectElement, SelectFieldProps>(
   ({ label, error, options, placeholder, className = '', id, labelClassName, ...props }, ref) => {
     const selectId = id || (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
-    const compact = useFieldDensity() === 'compact';
-    const labelClass = labelClassName || (compact ? COMPACT_LABEL : undefined);
+    const density = useFieldDensity();
+    const compact = density === 'compact';
+    const modal = density === 'modal';
+    const labelClass = labelClassName || (compact ? COMPACT_LABEL : modal ? MODAL_LABEL_CLASS : undefined);
+    const boxedInput = compact ? COMPACT_INPUT : modal ? MODAL_INPUT_CLASS : null;
 
     return (
-      <div className="w-full mb-5">
+      <div className={modal ? 'w-full' : 'w-full mb-5'}>
         {label && (
           <label htmlFor={selectId} className={labelClass || "block text-base font-medium text-gray-900 mb-2 dark:text-gray-200"}>
             {label.endsWith('*') ? (
@@ -33,7 +37,7 @@ export const SelectField = forwardRef<HTMLSelectElement, SelectFieldProps>(
         <select
           ref={ref}
           id={selectId}
-          className={`
+          className={boxedInput ? `${boxedInput} ${error ? COMPACT_INPUT_ERROR : ''} ${className}` : `
             w-full px-4 py-3.5
             bg-input-bg dark:bg-gray-800
             text-gray-900 dark:text-gray-100
@@ -43,7 +47,6 @@ export const SelectField = forwardRef<HTMLSelectElement, SelectFieldProps>(
             transition-all duration-200 ease-in-out
             disabled:opacity-50 disabled:cursor-not-allowed
             ${error ? 'ring-2 ring-red-500 bg-red-50 dark:bg-red-950/40' : ''}
-            ${compact && !className ? COMPACT_FIELD_PADDING : ''}
             ${className}
           `}
           aria-invalid={!!error}

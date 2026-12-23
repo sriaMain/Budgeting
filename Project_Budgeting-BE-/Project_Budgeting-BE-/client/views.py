@@ -20,6 +20,7 @@ from core.document_security import check_document_upload, effective_document_sta
 from finances.models import Invoice, VendorBill
 from product_group.models import Quote
 from Project.models import Project
+from core import activity
 from roles.permission import HasPermissionCode
 
 from . import onboarding
@@ -248,6 +249,7 @@ class CompanyListCreateAPIView(APIView):
         except IntegrityError:
             return Response({"error": CONFLICT_MESSAGE}, status=status.HTTP_400_BAD_REQUEST)
         _log_client_audit(company, "created", request)
+        activity.client_event(company, request.user, "created")
         return Response(CompanySerializer(company, context=_context(request)).data, status=status.HTTP_201_CREATED)
 
 
@@ -482,7 +484,8 @@ class CompanyPOCListView(APIView):
             # Quotations
             # ------------------
             quote_list = []
-            for quote in Quote.objects.filter(client=company):
+            # Drafts are not shown on the client: they're not quotations yet.
+            for quote in Quote.objects.filter(client=company).exclude(status="Draft"):
                 quote_list.append({
                     "id": quote.quote_no,
                     "quote_name": quote.quote_name,
@@ -587,7 +590,7 @@ class CompanyPOCListView(APIView):
                     "status": q.status,
                     "total_amount": q.total_amount,
                 }
-                for q in Quote.objects.filter(client=company)
+                for q in Quote.objects.filter(client=company).exclude(status="Draft")
             ]
 
             # Projects
@@ -871,6 +874,7 @@ class ClientChangeRequestListCreateView(APIView):
         if previous != company.kyc_status:
             _log_client_audit(company, "kyc_status_changed", request, field_name="kyc_status",
                               old_value=previous, new_value=company.kyc_status)
+        activity.client_event(company, request.user, "changes_requested")
         return Response(ClientChangeRequestSerializer(change_request).data, status=201)
 
 
@@ -940,6 +944,7 @@ class ClientSubmitView(APIView):
             company.save(update_fields=["kyc_status", "updated_at"])
             _log_client_audit(company, "submitted_for_approval", request, field_name="kyc_status",
                               old_value=previous, new_value=company.kyc_status)
+            activity.client_event(company, request.user, "submitted")
             return Response(CompanySerializer(company, context=_context(request)).data, status=status.HTTP_200_OK)
 
         with transaction.atomic():
@@ -953,6 +958,7 @@ class ClientSubmitView(APIView):
                               old_value=previous, new_value=company.kyc_status)
             if company.is_project_ready:
                 _log_client_audit(company, "project_ready_marked", request)
+            activity.client_event(company, request.user, "onboarded")
         return Response(CompanySerializer(company, context=_context(request)).data, status=status.HTTP_200_OK)
 
 
@@ -994,5 +1000,6 @@ class ClientSubmitForApprovalView(APIView):
             field_name="kyc_status", old_value=previous, new_value=company.kyc_status,
         )
         _log_client_audit(company, "project_ready_marked", request)
+        activity.client_event(company, request.user, "approved")
 
         return Response(CompanySerializer(company, context=_context(request)).data, status=status.HTTP_200_OK)

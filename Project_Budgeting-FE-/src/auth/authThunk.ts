@@ -1,5 +1,5 @@
 import { createAsyncThunk } from "@reduxjs/toolkit";
-import { axiosRefresh } from "../utils/axiosInstance";
+import { hasSessionHint, refreshSession } from "../utils/axiosInstance";
 
 
 interface   InitializeAuthResponse {
@@ -17,6 +17,11 @@ const normalizeRole = (backendRole: string): "admin" | "user" | "manager" => {
   return "user";
 };
 
+/**
+ * Restore the session from the httpOnly refresh_token cookie (page load /
+ * refresh). App and ProtectedRoute may both dispatch this at start-up; they
+ * share one refresh request (refreshSession is single-flight).
+ */
 export const initializeAuth = createAsyncThunk<
   InitializeAuthResponse,   // SUCCESS return type
   void,                     // argument type (none)
@@ -24,22 +29,25 @@ export const initializeAuth = createAsyncThunk<
 >(
   "auth/initializeAuth",
   async (_, thunkAPI) => {
+    // Never logged in (or logged out) in this browser: skip the refresh call
+    // instead of making one that can only answer 401.
+    if (!hasSessionHint()) {
+      return thunkAPI.rejectWithValue("Not logged in");
+    }
+
     try {
-      console.log("Initializing Auth");
-      const response = await axiosRefresh.post("/accounts/refresh/");
-      console.log("Auth Initialized:", response.data);
+      const data = await refreshSession();
 
-        return {
-          isAuthenticated: true,
-          userRole: normalizeRole(response.data.role),
-          accessToken: response.data.access_token,
-          username: response.data.username || '',
-          email: response.data.email || '',
-        };
-    } catch (error) {
-
+      return {
+        isAuthenticated: true,
+        userRole: normalizeRole(data.role || ""),
+        accessToken: data.access_token,
+        username: data.username || '',
+        email: data.email || '',
+      };
+    } catch {
       return thunkAPI.rejectWithValue(
-        "Authentication Expired please login again"
+        "Your session has expired. Please log in again."
       );
     }
   }

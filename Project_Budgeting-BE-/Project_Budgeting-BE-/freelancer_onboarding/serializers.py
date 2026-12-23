@@ -95,7 +95,9 @@ PROFESSIONAL_FIELDS = (
 )
 # What the freelancer may change through the secure link: never email (the invite
 # identity), commercial terms (rate / currency / payment terms), internal notes or status.
-PORTAL_WRITABLE_FIELDS = BASIC_FIELDS + IDENTITY_FIELDS + ADDRESS_FIELDS + PROFESSIONAL_FIELDS + ("last_saved_step",)
+PORTAL_WRITABLE_FIELDS = BASIC_FIELDS + IDENTITY_FIELDS + ADDRESS_FIELDS + PROFESSIONAL_FIELDS + (
+    "last_saved_step", "completed_onboarding_steps",
+)
 ADMIN_ONLY_FIELDS = ("full_name", "email", "location", "currency", "rate", "notes", "internal_remarks")
 ADMIN_WRITABLE_FIELDS = PORTAL_WRITABLE_FIELDS + ADMIN_ONLY_FIELDS
 
@@ -266,6 +268,12 @@ class _FreelancerWriteSerializer(serializers.ModelSerializer):
     id_document_number = serializers.CharField(write_only=True, required=False, allow_blank=True, max_length=60)
     portal = False
 
+    def validate_completed_onboarding_steps(self, value):
+        try:
+            return kyc.clean_completed_steps(value, getattr(self.instance, "completed_onboarding_steps", None))
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc))
+
     def validate(self, attrs):
         errors = {}
         try:
@@ -411,6 +419,8 @@ class FreelancerListSerializer(_KycMixin, serializers.ModelSerializer):
     status_display = serializers.CharField(source="get_status_display", read_only=True)
     kyc_status_display = serializers.CharField(source="get_kyc_status_display", read_only=True)
     step_completion = serializers.SerializerMethodField()
+    # Green-tick steps for the wizard (see kyc.completed_steps).
+    completed_steps = serializers.SerializerMethodField()
 
     class Meta:
         model = Freelancer
@@ -418,7 +428,7 @@ class FreelancerListSerializer(_KycMixin, serializers.ModelSerializer):
             "location", "payment_method", "currency", "rate", "notes", "internal_remarks",
             "status", "status_display", "kyc_status", "kyc_status_display", "submitted_at", "reviewed_at",
             "last_saved_step", "is_archived", "created_at", "updated_at",
-            "pan_masked", "assigned_projects_count", "step_completion",
+            "pan_masked", "assigned_projects_count", "step_completion", "completed_steps",
         )
         read_only_fields = fields
 
@@ -448,7 +458,10 @@ class FreelancerListSerializer(_KycMixin, serializers.ModelSerializer):
             return None
 
     def get_step_completion(self, obj):
-        return kyc.step_completion(self._kyc(obj)["submission_issues"])
+        return kyc.step_completion(obj, self._kyc(obj)["submission_issues"])
+
+    def get_completed_steps(self, obj):
+        return kyc.completed_steps(obj, self._kyc(obj)["submission_issues"])
 
 
 # Older name, still imported in places.
@@ -530,11 +543,12 @@ class FreelancerPublicSerializer(_KycMixin, serializers.ModelSerializer):
     required_documents = serializers.SerializerMethodField()
     submission_issues = serializers.SerializerMethodField()
     kyc_status_display = serializers.CharField(source="get_kyc_status_display", read_only=True)
+    completed_steps = serializers.SerializerMethodField()
 
     class Meta:
         model = Freelancer
         fields = _BASE_READ_FIELDS + (
-            "last_saved_step", "kyc_status", "kyc_status_display", "submitted_at",
+            "last_saved_step", "completed_steps", "kyc_status", "kyc_status_display", "submitted_at",
             "portal_status", "can_edit", "review_remarks", "changes_requested_sections",
             "required_documents", "submission_issues",
         )
@@ -543,6 +557,7 @@ class FreelancerPublicSerializer(_KycMixin, serializers.ModelSerializer):
     get_id_document_number_masked = FreelancerListSerializer.get_id_document_number_masked
     get_has_id_document_number = FreelancerListSerializer.get_has_id_document_number
     get_profile_photo_url = FreelancerListSerializer.get_profile_photo_url
+    get_completed_steps = FreelancerListSerializer.get_completed_steps
 
     def get_portal_status(self, obj):
         return portal_status_for(obj.status)
@@ -800,6 +815,8 @@ class FreelancerTaskAssignmentSerializer(serializers.ModelSerializer):
             "created_at", "updated_at",
         )
         read_only_fields = ("id", "created_at", "updated_at")
+        # Optional here: validate() resolves it from the task's project when it isn't sent.
+        extra_kwargs = {"project_assignment": {"required": False}}
 
     def validate(self, attrs):
         """A task assignment only makes sense within a project the freelancer
@@ -1127,6 +1144,8 @@ class FreelancerTimeEntrySerializer(serializers.ModelSerializer):
             "id", "status", "submitted_at", "reviewed_by", "reviewed_at", "rejection_reason",
             "created_at", "updated_at",
         )
+        # Optional here: validate() derives it from start_time / end_time, or asks for it.
+        extra_kwargs = {"hours": {"required": False}}
 
     def validate(self, attrs):
         """hours is either given directly, or derived from start_time/end_time
@@ -1184,8 +1203,41 @@ class FreelancerAuditLogSerializer(serializers.ModelSerializer):
         return getattr(user, "display_name", None) or getattr(user, "username", None) or str(user)
 
 
+class OptionalDateField(serializers.DateField):
+    """Optional date: blank ('' / whitespace) means "no date" (None) instead of
+    a format error, and DD-MM-YYYY is accepted alongside ISO YYYY-MM-DD.
+    Output stays ISO (YYYY-MM-DD)."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("required", False)
+        kwargs.setdefault("allow_null", True)
+        kwargs.setdefault("input_formats", ["%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"])
+        super().__init__(**kwargs)
+
+    def validate_empty_values(self, data):
+        if isinstance(data, str) and not data.strip():
+            data = None
+        return super().validate_empty_values(data)
+
+    def to_internal_value(self, value):
+        if isinstance(value, str):
+            value = value.strip()
+        return super().to_internal_value(value)
+
+
 class FreelancerEquipmentSerializer(serializers.ModelSerializer):
     """Laptop/equipment detail - nothing sensitive here, no masking needed."""
+
+    issue_date = OptionalDateField()
+    return_date = OptionalDateField()
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        issue = attrs.get("issue_date", getattr(self.instance, "issue_date", None))
+        ret = attrs.get("return_date", getattr(self.instance, "return_date", None))
+        if issue and ret and ret < issue:
+            raise serializers.ValidationError({"return_date": "Return date cannot be before the issue date."})
+        return attrs
 
     class Meta:
         model = FreelancerEquipment

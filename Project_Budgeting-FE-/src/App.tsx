@@ -29,6 +29,7 @@ import VendorOnboardingWizardPage from "./pages/vendor-onboarding/VendorOnboardi
 import VendorDetailsPage from "./pages/vendor-onboarding/VendorDetailsPage";
 import VendorApprovalQueuePage from "./pages/vendor-onboarding/VendorApprovalQueuePage";
 import VendorPortalPage from "./pages/vendor-onboarding/public/VendorPortalPage";
+import NotificationsPage from "./pages/NotificationsPage";
 import FreelancerListPage from "./pages/freelancer-onboarding/FreelancerListPage";
 import FreelancerFormPage from "./pages/freelancer-onboarding/FreelancerFormPage";
 import FreelancerOnboardingPortalPage from "./pages/freelancer-onboarding/public/FreelancerOnboardingPortalPage";
@@ -234,7 +235,8 @@ const App: React.FC = () => {
           <Route
             path="/projects/edit/:projectId"
             element={
-              <ProtectedRoute>
+              // Same people who see Edit Project (and whom the API lets save): Admin / Manager / Project Manager.
+              <ProtectedRoute allowedRoles={['admin', 'manager']}>
                 <AddQuotePage key="edit-project" />
               </ProtectedRoute>
             }
@@ -410,6 +412,16 @@ const App: React.FC = () => {
             element={
               <ProtectedRoute allowedRoles={['admin', 'manager']}>
                 <VendorApprovalQueuePage />
+              </ProtectedRoute>
+            }
+          />
+
+          {/* Every signed-in user's own notifications (the bell's "View all") */}
+          <Route
+            path="/notifications"
+            element={
+              <ProtectedRoute>
+                <NotificationsPage />
               </ProtectedRoute>
             }
           />

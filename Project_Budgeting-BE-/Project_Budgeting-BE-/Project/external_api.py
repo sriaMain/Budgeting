@@ -21,6 +21,14 @@ GET /api/v1/projects/<project_id>/tasks/?milestone_id=17&status=planned,in_progr
 GET /api/v1/tasks/?updated_since=2026-11-18T09:00:00Z&project_id=5
     Every project's tasks, oldest change first - for keeping the helpdesk in step by polling
     with the latest updated_at it has seen.
+
+    Both task lists also take assignee_email=<email> (case-insensitive): the tasks assigned to the
+    employee / freelancer with that email - what the NxERP Helpdesk shows the user who signs in
+    with it. Each task's assignee carries its email.
+
+GET /api/v1/employees/?email=asha@example.com&employee_id=10000004&search=asha&include_inactive=true
+    Employees from AIRA HRMS (employee ID, name, email, department, designation, active flag) so
+    the helpdesk can match its users by email or employee ID. No phone, salary or other HR data.
 """
 from collections import defaultdict
 from datetime import datetime
@@ -244,12 +252,15 @@ def _task_assignees(tasks):
         if hrms is None and t.assigned_to_id:
             hrms = getattr(t.assigned_to, 'hrms_employee', None)
         if hrms is not None:
+            email = hrms.email or (t.assigned_to.email if t.assigned_to_id else '')
             found[t.id] = {"resource_type": "employee", "resource_code": hrms.employee_id,
-                           "resource_name": (hrms.full_name or '').strip() or None}
+                           "resource_name": (hrms.full_name or '').strip() or None,
+                           "email": (email or '').lower() or None}
         elif t.assigned_to_id:
             a = t.assigned_to
             found[t.id] = {"resource_type": "employee", "resource_code": None,
-                           "resource_name": a.display_name or a.get_full_name() or a.username}
+                           "resource_name": a.display_name or a.get_full_name() or a.username,
+                           "email": (a.email or '').lower() or None}
     freelancer_rows = (
         FreelancerTaskAssignment.objects.filter(task_id__in=[t.id for t in tasks if t.id not in found])
         .exclude(status='cancelled').select_related('freelancer').order_by('id')
@@ -257,7 +268,8 @@ def _task_assignees(tasks):
     for fa in freelancer_rows:
         found.setdefault(fa.task_id, {"resource_type": "freelancer",
                                       "resource_code": fa.freelancer.freelancer_code or None,
-                                      "resource_name": fa.freelancer.full_name})
+                                      "resource_name": fa.freelancer.full_name,
+                                      "email": (fa.freelancer.email or '').lower() or None})
     return found
 
 
@@ -317,6 +329,17 @@ def _task_filters(qs, params):
             Q(assigned_hrms_employee__employee_id=code) | Q(assigned_to__hrms_employee__employee_id=code)
             | Q(id__in=freelancer_tasks)
         )
+    email = (params.get('assignee_email') or '').strip()
+    if email:
+        if '@' not in email:
+            raise BadRequest("assignee_email must be an email address.")
+        from freelancer_onboarding.models import FreelancerTaskAssignment
+        freelancer_tasks = (FreelancerTaskAssignment.objects.filter(freelancer__email__iexact=email)
+                            .exclude(status='cancelled').values('task_id'))
+        qs = qs.filter(
+            Q(assigned_to__email__iexact=email) | Q(assigned_hrms_employee__email__iexact=email)
+            | Q(assigned_to__hrms_employee__email__iexact=email) | Q(id__in=freelancer_tasks)
+        )
     return qs
 
 
@@ -373,3 +396,45 @@ class HelpdeskTasksView(ExternalApiView):
 
         count = qs.count()
         return Response(envelope("Tasks retrieved.", page_data(count, page, page_size, _task_page(qs, page, page_size))))
+
+
+def employee_row(e):
+    return {
+        "employee_id": e.employee_id,
+        "full_name": e.full_name or None,
+        "email": (e.email or '').lower() or None,
+        "department": e.department or None,
+        "designation": e.designation or None,
+        "is_active": e.is_active_in_hrms,
+        "updated_at": e.updated_at,
+    }
+
+
+class HelpdeskEmployeesView(ExternalApiView):
+    """Employees (from AIRA HRMS) for matching helpdesk users by email / employee ID. Active only
+    unless include_inactive=true. Read only; no phone or HR details."""
+    permission_classes = [HasHelpdeskApiKey]
+    throttle_scope = 'helpdesk_projects'
+
+    def get(self, request):
+        from hrms_integration.models import HrmsEmployee
+
+        params = request.query_params
+        page, page_size = self._paging(params)
+        qs = HrmsEmployee.objects.all()
+        if (params.get('include_inactive') or '').strip().lower() not in ('1', 'true', 'yes'):
+            qs = qs.filter(is_active_in_hrms=True)
+        email = (params.get('email') or '').strip()
+        if email:
+            qs = qs.filter(email__iexact=email)
+        employee_id = (params.get('employee_id') or '').strip()
+        if employee_id:
+            qs = qs.filter(employee_id=employee_id)
+        search = (params.get('search') or '').strip()
+        if search:
+            qs = qs.filter(Q(full_name__icontains=search) | Q(email__icontains=search) | Q(employee_id__icontains=search))
+        qs = qs.order_by('full_name', 'employee_id')
+
+        count = qs.count()
+        rows = [employee_row(e) for e in qs[(page - 1) * page_size: page * page_size]]
+        return Response(envelope("Employees retrieved.", page_data(count, page, page_size, rows)))

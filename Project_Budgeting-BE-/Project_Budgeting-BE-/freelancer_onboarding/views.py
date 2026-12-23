@@ -25,6 +25,7 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from core import countries
 from core.app_constants import CURRENCY_CHOICES
 from core.document_security import check_document_upload, effective_document_status, parse_expiry_date
+from core import activity
 from roles.permission import HasPermissionCode
 
 from . import kyc
@@ -362,6 +363,7 @@ class FreelancerInviteView(APIView):
         transaction.on_commit(
             lambda: send_freelancer_invited_notification.delay(freelancer.id, raw_token)
         )
+        activity.freelancer_event(freelancer, request.user, "invited")
 
         return Response(_detail(freelancer.pk, request), status=status.HTTP_201_CREATED)
 
@@ -447,6 +449,7 @@ class FreelancerSubmitView(APIView):
             if issues:
                 return _missing_response("Complete the missing items before submitting.", issues)
             submit_onboarding(freelancer, user=request.user)
+            activity.freelancer_event(freelancer, request.user, "submitted")
         return Response(_detail(pk, request))
 
 
@@ -469,6 +472,7 @@ class FreelancerApproveView(APIView):
                 return _missing_response("The onboarding can't be approved yet.", issues)
             approve_onboarding(freelancer, request.user, serializer.validated_data.get("remarks", ""))
             transaction.on_commit(lambda: send_freelancer_approved_notification.delay(freelancer.id))
+            activity.freelancer_event(freelancer, request.user, "approved")
         return Response(_detail(pk, request))
 
 
@@ -493,6 +497,7 @@ class FreelancerRequestChangesView(APIView):
             transaction.on_commit(
                 lambda: send_freelancer_changes_requested_notification.delay(freelancer.id, raw_token)
             )
+            activity.freelancer_event(freelancer, request.user, "changes_requested")
         return Response(_detail(pk, request))
 
 
@@ -1364,6 +1369,7 @@ class FreelancerPublicSubmitView(_FreelancerPublicView):
             if issues:
                 return _missing_response("Some required information is still missing.", issues)
             submit_onboarding(freelancer, actor_label=PORTAL_ACTOR)
+            activity.freelancer_event(freelancer, None, "submitted")
         return Response(_public_detail(freelancer.pk, request))
 
 

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { X } from 'lucide-react';
+import { LABEL_CLASS } from './onboarding/fieldStyles';
 
 interface SkillsInputProps {
   label?: string;
@@ -44,17 +45,21 @@ export const SkillsInput: React.FC<SkillsInputProps> = ({
   };
 
   return (
-    <div className="w-full mb-5">
-      {label && <label className="block text-base font-medium text-gray-900 mb-2 dark:text-gray-200">{label}</label>}
+    // With a label it is a standalone field; without one it sits inside a FieldShell, which already
+    // provides the label and bottom margin.
+    <div className={`w-full ${label ? 'mb-5' : ''}`}>
+      {label && <label className={LABEL_CLASS}>{label}</label>}
       <div
-        className={`w-full min-h-[3.25rem] px-3 py-2 bg-input-bg dark:bg-gray-800 rounded-lg shadow-[0_2px_5px_rgba(0,0,0,0.03)] dark:shadow-none flex flex-wrap items-center gap-2 transition-all ${
-          disabled ? 'opacity-50' : 'focus-within:ring-2 focus-within:ring-brand-800 focus-within:bg-white dark:focus-within:bg-gray-800 dark:focus-within:ring-violet-500'
+        className={`w-full min-h-10 px-2 py-1 rounded-lg border border-gray-300 bg-gray-50/60 shadow-xs flex flex-wrap items-center gap-1.5 transition-colors dark:border-gray-700 dark:bg-gray-800 ${
+          disabled
+            ? 'cursor-not-allowed bg-gray-100 dark:bg-gray-800/60'
+            : 'hover:border-gray-400 focus-within:border-blue-600 focus-within:bg-white focus-within:ring-3 focus-within:ring-blue-600/15 dark:focus-within:border-violet-500 dark:focus-within:ring-violet-500/20'
         }`}
       >
         {skills.map((skill) => (
           <span
             key={skill}
-            className="flex items-center gap-1 bg-blue-100 text-blue-700 text-sm font-medium pl-2.5 pr-1.5 py-1 rounded-full dark:bg-blue-500/15 dark:text-blue-300"
+            className="flex items-center gap-1 bg-blue-50 text-blue-700 text-xs font-medium pl-2.5 pr-1.5 py-1 rounded-full ring-1 ring-blue-200 dark:bg-blue-500/15 dark:text-blue-300 dark:ring-blue-500/30"
           >
             {skill}
             {!disabled && (
@@ -77,7 +82,8 @@ export const SkillsInput: React.FC<SkillsInputProps> = ({
             onKeyDown={handleKeyDown}
             onBlur={commitDraft}
             placeholder={skills.length === 0 ? placeholder : ''}
-            className="flex-1 min-w-[8rem] bg-transparent outline-none text-gray-900 placeholder-gray-400 py-1 dark:text-gray-100 dark:placeholder-gray-500"
+            aria-label={label || 'Add a skill'}
+            className="flex-1 min-w-[8rem] bg-transparent outline-none text-sm text-gray-900 placeholder:text-gray-400 px-1 py-1 dark:text-gray-100 dark:placeholder:text-gray-500"
           />
         )}
       </div>

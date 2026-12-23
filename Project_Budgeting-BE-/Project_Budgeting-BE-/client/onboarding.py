@@ -27,6 +27,9 @@ STEP_ADDRESS = "address"
 STEP_BANKING = "banking"
 STEP_COMMERCIALS = "commercials"
 STEP_DOCUMENTS = "documents"
+# Wizard steps a user marks finished with "Save & next" (Company.completed_onboarding_steps), in order.
+WIZARD_STEPS = (STEP_BASIC, STEP_IDENTITY, STEP_ADDRESS, STEP_BANKING, STEP_COMMERCIALS, STEP_DOCUMENTS)
+POC_REQUIRED_MESSAGE = "Add at least one point of contact."
 
 # The maker can submit from these statuses ...
 SUBMITTABLE_STATUSES = ("draft", "changes_requested", "review_due", "enhanced_review")
@@ -227,6 +230,9 @@ def submission_issues(company, slots=None) -> list[dict]:
     # them); the serializer validates them whenever they are sent, so they don't block submission.
     if company.currency and company.currency not in rules.BILLING_CURRENCIES:
         add(STEP_BASIC, "currency", "Select a valid billing currency.")
+    # A point of contact is mandatory (contacts are saved against the client, client.POC).
+    if company.pk and not company.pocs.exists():
+        add(STEP_BASIC, "pocs", POC_REQUIRED_MESSAGE)
 
     # Identity & KYC. Every identifier is optional, but is checked for format when entered.
     if is_indian(company):

@@ -1,6 +1,7 @@
 """Thin client for the HRMS external employees API.
 
-GET {HRMS_EMPLOYEES_API_URL}?page=N&page_size=100 with an X-API-Key header (the list), and
+GET {HRMS_EMPLOYEES_API_URL}?page=N&page_size=100&include_inactive=true with an X-API-Key header
+(the list - leavers included, as is_active: false plus exit_date), and
 GET {HRMS_EMPLOYEES_API_URL}{employee_id}/ for one employee (AIRA ExternalEmployeeDetailView).
 The key is a secret - it is only ever read from settings and never logged
 or echoed back in an error message.
@@ -41,7 +42,9 @@ def _fetch_page(session, url, page):
     try:
         response = session.get(
             url,
-            params={'page': page, 'page_size': PAGE_SIZE},
+            # Leavers are never deleted in AIRA: include_inactive returns them (is_active: false +
+            # exit_date) so the sync can close their assignments instead of guessing from absence.
+            params={'page': page, 'page_size': PAGE_SIZE, 'include_inactive': 'true'},
             timeout=settings.HRMS_API_TIMEOUT_SECONDS,
         )
     except requests.RequestException as exc:
@@ -68,7 +71,8 @@ def _fetch_page(session, url, page):
 
 
 def fetch_active_employees():
-    """Returns every active employee across all pages, or raises HrmsError.
+    """Returns every employee across all pages - active ones and leavers (is_active: false) -
+    or raises HrmsError.
 
     All-or-nothing on purpose: the sync treats "absent from this list" as
     "revoke access", so a partial list must never be returned - a failure

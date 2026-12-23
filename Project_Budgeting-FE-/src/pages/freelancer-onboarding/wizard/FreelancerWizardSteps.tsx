@@ -3,6 +3,7 @@ import React, { useRef, useState } from 'react';
 import { AlertTriangle, Camera, Clock, Download, Eye, FileText, Loader2, Trash2 } from 'lucide-react';
 import { FormSection, ReviewSection, type ReviewRow } from '../../../components/onboarding/OnboardingWizard';
 import { FieldShell } from '../../../components/onboarding/FieldShell';
+import { DropdownField } from '../../../components/onboarding/DropdownField';
 import { INPUT_CLASS, INPUT_ERROR_CLASS } from '../../../components/onboarding/fieldStyles';
 import { CountrySelect } from '../../../components/onboarding/CountrySelect';
 import { PhoneInput } from '../../../components/onboarding/PhoneInput';
@@ -103,25 +104,23 @@ interface SelectProps {
   hint?: React.ReactNode;
 }
 
-const SelectInput: React.FC<SelectProps> = ({ id, label: text, value, onChange, options, placeholder = 'Select', error, required, disabled, hint }) => {
-  // A stored value that isn't in the list (legacy free text) stays visible so it's never silently dropped.
-  const extra = value && !options.some((o) => o.value === value) ? [{ value, label: `${value} (not in list)` }] : [];
-  return (
-    <FieldShell label={text} htmlFor={id} required={required} error={error} hint={hint}>
-      <select
-        id={id}
-        value={value}
-        disabled={disabled}
-        onChange={(e) => onChange(e.target.value)}
-        aria-invalid={!!error}
-        className={`${INPUT_CLASS} ${error ? INPUT_ERROR_CLASS : ''}`}
-      >
-        <option value="">{placeholder}</option>
-        {[...extra, ...options].map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-      </select>
-    </FieldShell>
-  );
-};
+// Shared Dropdown; a stored value that isn't in the list (legacy free text) stays visible
+// as "<value> (not in list)" so it's never silently dropped.
+const SelectInput: React.FC<SelectProps> = ({ id, label: text, value, onChange, options, placeholder = 'Select', error, required, disabled, hint }) => (
+  <DropdownField
+    id={id}
+    label={text}
+    required={required}
+    error={error}
+    hint={hint}
+    value={value}
+    onChange={onChange}
+    options={options}
+    placeholder={placeholder}
+    disabled={disabled}
+    unknownLabel={(v) => `${v} (not in list)`}
+  />
+);
 
 const TextArea: React.FC<{ id: string; label: string; value: string; onChange: (v: string) => void; disabled?: boolean; hint?: string }> = ({ id, label: text, value, onChange, disabled, hint }) => (
   <FieldShell label={text} htmlFor={id} optional hint={hint} className="md:col-span-2">
@@ -406,20 +405,27 @@ const ProfessionalStep: React.FC<StepProps> = ({ w, choices, disabled }) => {
           <TextInput id="fl-notice" label="Notice period (days)" optional type="number" min={0} max={365} value={form.notice_period_days} onChange={(v) => patch({ notice_period_days: v })} error={errors.notice_period_days} disabled={disabled} />
           <TextInput id="fl-hpd" label="Hours per day" optional type="number" min={0} max={24} step="0.5" value={form.hours_per_day} onChange={(v) => patch({ hours_per_day: v })} error={errors.hours_per_day} disabled={disabled} />
           <TextInput id="fl-hpw" label="Hours per week (max capacity)" optional type="number" min={0} max={168} step="0.5" value={form.hours_per_week} onChange={(v) => patch({ hours_per_week: v })} error={errors.hours_per_week} disabled={disabled} />
-          <TextInput
-            id="fl-tz" label="Time zone" optional value={form.timezone} onChange={(v) => patch({ timezone: v })} error={errors.timezone} disabled={disabled}
-            list={zones.length ? 'fl-tz-options' : undefined} placeholder="e.g. Asia/Kolkata"
-            hint={deviceZone && deviceZone !== form.timezone && !disabled ? (
+          {(() => {
+            const tzHint = deviceZone && deviceZone !== form.timezone && !disabled ? (
               <button type="button" className="text-blue-600 hover:underline dark:text-violet-400" onClick={() => patch({ timezone: deviceZone })}>
                 Use this device's time zone ({deviceZone})
               </button>
-            ) : undefined}
-          />
-          {zones.length > 0 && (
-            <datalist id="fl-tz-options">
-              {zones.map((z) => <option key={z} value={z} />)}
-            </datalist>
-          )}
+            ) : undefined;
+            // Searchable list of the browser's IANA zones; a plain text box only where the browser
+            // can't list them. A stored zone outside the list stays visible.
+            return zones.length ? (
+              <DropdownField
+                id="fl-tz" label="Time zone" optional value={form.timezone} onChange={(v) => patch({ timezone: v })} error={errors.timezone} disabled={disabled}
+                options={zones.map((z) => ({ value: z, label: z.replace(/_/g, ' ') }))} placeholder="Select time zone" searchPlaceholder="Search, e.g. Kolkata" allowClear
+                unknownLabel={(v) => v} hint={tzHint}
+              />
+            ) : (
+              <TextInput
+                id="fl-tz" label="Time zone" optional value={form.timezone} onChange={(v) => patch({ timezone: v })} error={errors.timezone} disabled={disabled}
+                placeholder="e.g. Asia/Kolkata" hint={tzHint}
+              />
+            );
+          })()}
         </div>
       </FormSection>
       {mode === 'admin' && (

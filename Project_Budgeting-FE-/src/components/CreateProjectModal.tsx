@@ -11,6 +11,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, X } from 'lucide-react';
 import { InputField } from './InputField';
+import { SelectField } from './SelectField';
 import { SearchableSelect } from './SearchableSelect';
 import type { SearchableSelectOption } from './SearchableSelect';
 import axiosInstance from '../utils/axiosInstance';
@@ -346,17 +347,19 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
 
                     {/* Form */}
                     <div className="p-6">
-                            <div className="space-y-6">
+                            {/* Every field carries its own 20px bottom margin (InputField / SelectField's mb-5), so
+                                the sections need no extra gap of their own - one even rhythm through the form. */}
+                            <div>
                                 {/* Project Name */}
-                                <div className="grid grid-cols-2 gap-6">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6">
                                     <InputField
-                                        label="Project name"
+                                        label="Project Name"
                                         value={projectName}
                                         onChange={(e) => setProjectName(e.target.value)}
                                         placeholder="Enter project name"
                                     />
                                     <InputField
-                                        label="Project no"
+                                        label="Project No"
                                         value=""
                                         disabled
                                         placeholder="Auto-generated"
@@ -365,10 +368,10 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
 
                                 {/* Project Type (engagement/billing model) */}
                                 <div>
-                                    <label className="block text-base font-medium text-gray-900 dark:text-white mb-3">
+                                    <label className="block text-base font-medium text-gray-900 mb-2 dark:text-gray-200">
                                         Project Type
                                     </label>
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
                                         {ENGAGEMENT_TYPES.map((type) => (
                                             <button
                                                 key={type.value}
@@ -386,7 +389,7 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                                     </div>
 
                                     {engagementType === 'time_and_material' && (
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mt-4">
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6">
                                                 <InputField
                                                     label={`Monthly billing amount (${priceList})`}
                                                     type="number"
@@ -394,29 +397,26 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                                                     onChange={(e) => setMonthlyBillingAmount(e.target.value)}
                                                     placeholder="0"
                                                 />
-                                                <div>
-                                                    <label className="block text-sm text-gray-600 dark:text-gray-400 mb-1">Billing Frequency</label>
-                                                    <select
-                                                        value={billingFrequency}
-                                                        onChange={(e) => setBillingFrequency(e.target.value)}
-                                                        className="w-full px-4 py-2.5 bg-white dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
-                                                    >
-                                                        {BILLING_FREQUENCIES.map((f) => (
-                                                            <option key={f.value} value={f.value}>{f.label}</option>
-                                                        ))}
-                                                    </select>
-                                                </div>
+                                                <SelectField
+                                                    label="Billing Frequency"
+                                                    value={billingFrequency}
+                                                    onChange={(e) => setBillingFrequency(e.target.value)}
+                                                    options={BILLING_FREQUENCIES}
+                                                />
                                         </div>
                                     )}
                                 </div>
 
                                 {/* Client + dates */}
                                 <div>
-                                    <div className="space-y-4">
+                                    <div>
                                         {/* Client */}
-                                        <div>
-                                            {!clientLocked && (
-                                                <div className="flex justify-end mb-1.5">
+                                        <div className="mb-5">
+                                            <div className="flex items-center justify-between gap-3 mb-2">
+                                                <label htmlFor="create-project-client" className="block text-base font-medium text-gray-900 dark:text-gray-200">
+                                                    Client
+                                                </label>
+                                                {!clientLocked && (
                                                     <button
                                                         type="button"
                                                         onClick={() => {
@@ -427,9 +427,11 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                                                     >
                                                         <Plus className="w-3.5 h-3.5" /> Create client
                                                     </button>
-                                                </div>
-                                            )}
+                                                )}
+                                            </div>
                                             <SearchableSelect
+                                                id="create-project-client"
+                                                size="lg"
                                                 options={clientOptions}
                                                 value={client}
                                                 onChange={setClient}
@@ -446,27 +448,23 @@ export const CreateProjectModal: React.FC<CreateProjectModalProps> = ({
                                         </div>
 
                                         {/* Dates */}
-                                        <div className="grid grid-cols-2 gap-4">
-                                            <div>
-                                                <label className="block text-sm text-gray-600 dark:text-gray-400 mb-1">Start Date</label>
-                                                <InputField
-                                                    type="date"
-                                                    value={startDate}
-                                                    onChange={(e) => setStartDate(e.target.value)}
-                                                />
-                                            </div>
-                                            <div>
-                                                <label className="block text-sm text-gray-600 dark:text-gray-400 mb-1">End Date</label>
-                                                <InputField
-                                                    type="date"
-                                                    value={dueDate}
-                                                    min={startDate || undefined}
-                                                    onChange={(e) => setDueDate(e.target.value)}
-                                                />
-                                            </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6">
+                                            <InputField
+                                                label="Start Date"
+                                                type="date"
+                                                value={startDate}
+                                                onChange={(e) => setStartDate(e.target.value)}
+                                            />
+                                            <InputField
+                                                label="End Date"
+                                                type="date"
+                                                value={dueDate}
+                                                min={startDate || undefined}
+                                                onChange={(e) => setDueDate(e.target.value)}
+                                            />
                                         </div>
                                         {quoteId && (
-                                            <p className="-mt-2 text-xs text-gray-500 dark:text-gray-400">
+                                            <p className="-mt-3 text-xs text-gray-500 dark:text-gray-400">
                                                 {isLoadingQuoteBudget
                                                     ? "Loading the quote's dates..."
                                                     : "Filled from the quote's Date of Issue and End Date - you can change them."}

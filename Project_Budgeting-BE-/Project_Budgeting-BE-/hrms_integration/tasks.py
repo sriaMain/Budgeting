@@ -113,8 +113,10 @@ def push_account(account_id):
     if employee is None:
         logger.info("AIRA push skipped for account %s: not linked to an AIRA employee", account_id)
         return PushResult('skipped', "not an AIRA employee", None, None)
-    if not employee.is_active_in_hrms:
-        # AIRA no longer has this employee_id (left, or AIRA re-issued IDs) - it would reject the push.
+    if not employee.is_active_in_hrms and not employee.exit_date:
+        # Absent from AIRA's list altogether (AIRA re-issued the ID) - it would reject the push.
+        # A leaver AIRA still reports (is_active: false + exit_date) IS pushed: AIRA wants their
+        # open assignments sent as completed / removed.
         logger.info("AIRA push skipped for %s: no longer in AIRA's employee list", employee.employee_id)
         return PushResult('skipped', "no longer in AIRA", None, None)
     return send_push(employee)

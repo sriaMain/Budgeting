@@ -98,6 +98,12 @@ export const useTaskTimer = (): UseTaskTimerReturn => {
                 try {
                     const data = JSON.parse(event.data);
                     console.log('Timer WebSocket message:', data);
+
+                    // Backend could not reach Redis: no live updates, but timers still save via the API.
+                    if (data.event === 'REALTIME_UNAVAILABLE') {
+                        console.warn('Timer WebSocket:', data.error);
+                        return;
+                    }
                     
                     // Handle timer events with comprehensive data
                     if (data.task_id === taskId || !data.task_id) {

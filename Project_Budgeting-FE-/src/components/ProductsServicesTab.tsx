@@ -9,7 +9,7 @@ import ProductServiceDrawer from './ProductServiceDrawer';
 import ProductServiceDetailDrawer from './ProductServiceDetailDrawer';
 import { parseApiErrors } from '../utils/parseApiErrors';
 import {
-  DELIVERY_TYPES, PRODUCT_TYPE_LABELS, deliveryLabel, getCatalogItems, getCatalogPermissions, kindOf,
+  PRODUCT_TYPE_LABELS, getCatalogItems, getCatalogPermissions, kindOf,
   setCatalogItemArchived,
   type CatalogItem, type CatalogKind, type CatalogPermissions,
 } from '../services/catalog';
@@ -25,8 +25,7 @@ const priceText = (i: CatalogItem) => {
   if (!(n > 0)) return 'Price on request';
   const amount = n.toLocaleString('en-IN', { maximumFractionDigits: 2 });
   const unit = i.uom_code && i.uom_code !== 'fixed' && i.uom_code !== 'pieces' ? ` / ${i.uom_name}` : '';
-  const from = i.service_delivery_type === 'fixed_price' || i.service_delivery_type === 'milestone' ? 'From ' : '';
-  return `${from}${amount} ${i.currency}${unit}`;
+  return `${amount} ${i.currency}${unit}`;
 };
 
 const FilterSelect: React.FC<{ label: string; value: string; onChange: (v: string) => void; children: React.ReactNode }> = ({ label, value, onChange, children }) => (
@@ -40,7 +39,7 @@ const CatalogCard: React.FC<{
   item: CatalogItem; canManage: boolean; onView: () => void; onEdit: () => void;
 }> = ({ item, canManage, onView, onEdit }) => {
   const isService = kindOf(item) === 'service';
-  const typeLabel = isService ? (deliveryLabel(item.service_delivery_type) || 'Service') : PRODUCT_TYPE_LABELS[item.product_type];
+  const typeLabel = isService ? 'Service' : PRODUCT_TYPE_LABELS[item.product_type];
   return (
     <article
       onClick={onView}
@@ -48,7 +47,7 @@ const CatalogCard: React.FC<{
     >
       <div className="flex items-start gap-3">
         <div className="flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-500/10 dark:text-blue-300">
-          <CatalogIcon names={[item.product_service_name, item.short_description, item.service_delivery_type]} className="w-5 h-5" />
+          <CatalogIcon names={[item.product_service_name, item.short_description]} className="w-5 h-5" />
         </div>
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-sm font-semibold text-gray-900 dark:text-gray-100" title={item.product_service_name}>{item.product_service_name}</h3>
@@ -151,7 +150,7 @@ const ProductsServicesTab: React.FC = () => {
     return items
       .filter((i) => kindOf(i) === kind
         && (statusFilter === 'all' || (statusFilter === 'active') === i.is_active)
-        && (!typeFilter || (kind === 'service' ? i.service_delivery_type === typeFilter : i.product_type === typeFilter))
+        && (kind === 'service' || !typeFilter || i.product_type === typeFilter)
         && (!q || [i.product_service_name, i.internal_reference, i.short_description, i.description]
           .some((v) => (v || '').toLowerCase().includes(q))))
       .sort((a, b) => a.product_service_name.localeCompare(b.product_service_name));
@@ -234,12 +233,7 @@ const ProductsServicesTab: React.FC = () => {
           />
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 w-4 h-4" />
         </div>
-        {kind === 'service' ? (
-          <FilterSelect label="Delivery type" value={typeFilter} onChange={setTypeFilter}>
-            <option value="">All delivery types</option>
-            {DELIVERY_TYPES.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
-          </FilterSelect>
-        ) : (
+        {kind === 'product' && (
           <FilterSelect label="Product type" value={typeFilter} onChange={setTypeFilter}>
             <option value="">All product types</option>
             <option value="digital">{PRODUCT_TYPE_LABELS.digital}</option>

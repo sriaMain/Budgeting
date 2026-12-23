@@ -522,13 +522,19 @@ class UserCreateSerializer(serializers.ModelSerializer):
             to=[user.email],
         )
         email.attach_alternative(html_message, "text/html")
+        # Reported by the view (welcome_email_sent): True only when the mail server accepted it.
+        self.welcome_email_sent = False
+        self.welcome_email_error = None
         try:
             email.send(fail_silently=False)
+            self.welcome_email_sent = True
         except Exception as mail_err:
             # The account is already created at this point; a mail-server
             # failure (e.g. bad SMTP credentials) shouldn't turn a
             # successful creation into a 500 with an orphaned, credential-less
             # account. Surface it as a warning instead of raising.
+            from myproject.email_backend import describe_email_error
+            self.welcome_email_error = describe_email_error(mail_err)[0]
             logger.warning(f"Failed to send welcome email to {user.email}: {mail_err}")
 
         return user
@@ -574,6 +580,9 @@ class VendorSerializer(serializers.ModelSerializer):
                 errors["name"] = "A vendor name is required."
             elif Vendor.objects.filter(name=name).exclude(pk=getattr(self.instance, "pk", None)).exists():
                 errors["name"] = f'A vendor named "{name}" already exists.'
+        type_error = Vendor.retired_vendor_type_error(attrs.get("vendor_type"), self.instance)
+        if type_error:
+            errors["vendor_type"] = type_error
         clean_phone(attrs, "phone", errors, country="IN")
         if errors:
             raise serializers.ValidationError(errors)

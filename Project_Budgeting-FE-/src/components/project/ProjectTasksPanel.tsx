@@ -140,6 +140,8 @@ export const ProjectTasksPanel: React.FC<Props> = ({ projectId, projectName, tas
                         </span>
                     )}
                 </h2>
+                {/* Admins / managers only - the API refuses anyone else */}
+                {canManage && (
                 <button
                     type="button"
                     onClick={() => { setEditing(null); setAddOpen(true); }}
@@ -148,6 +150,7 @@ export const ProjectTasksPanel: React.FC<Props> = ({ projectId, projectName, tas
                     <Plus size={15} aria-hidden="true" />
                     Add Task
                 </button>
+                )}
             </div>
 
             {error && tasks.length === 0 ? (

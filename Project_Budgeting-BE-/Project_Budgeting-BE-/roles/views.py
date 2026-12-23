@@ -7,6 +7,8 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import status
 from rest_framework.permissions import AllowAny
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from accounts.permissions import IsAuthenticatedReadAdminWrite
 from .models import PermissionCategory, Permission, Role
 from .serializers import (
     PermissionCategorySerializer,
@@ -30,7 +32,8 @@ PERMISSION_TREE_CACHE_KEY = "permission_tree_v2"
 
 
 class PermissionTreeView(APIView):
-    permission_classes = [AllowAny]
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
     def get(self, request):
         cache_key = PERMISSION_TREE_CACHE_KEY
         try:
@@ -93,7 +96,8 @@ class CacheTestView(APIView):
 class PermissionFlatListView(APIView):
     # permission_classes = [IsAuthenticated, HasPermissionCode]
     # permission_code = "roles.permissions.view"
-    permission_classes = [AllowAny]
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
     def get(self, request):
         perms = (
             Permission.objects.filter(is_active=True)
@@ -107,8 +111,9 @@ class PermissionFlatListView(APIView):
 # ROLES_LIST_CACHE_KEY = "roles_list_v2"
 
 class RoleListCreateView(APIView):
-   
-    permission_classes = [AllowAny]
+    # List: any logged-in user (user / HRMS screens read it). Create: admin only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticatedReadAdminWrite]
 
     def get(self, request):
         try:
@@ -154,8 +159,9 @@ class RoleListCreateView(APIView):
 
 
 class RoleDetailView(APIView):
-    # permission_classes = [IsAuthenticated, HasPermissionCode]
-    permission_classes = [AllowAny]
+    # Read: any logged-in user. Edit / delete: admin only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticatedReadAdminWrite]
 
 
     permission_map = {

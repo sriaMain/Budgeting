@@ -37,6 +37,7 @@ interface EditableTask {
     start_date?: string | null;
     end_date?: string | null;
     due_date?: string | null;
+    due_time?: string | null;
     milestone?: number | null;
     assigned_to?: number | { id?: number; username?: string } | null;
     assigned_freelancer?: { id?: number; name?: string } | null;
@@ -53,6 +54,7 @@ interface FormData {
     allocated_hours: string;
     start_date: string;
     end_date: string;
+    due_time: string;
     milestone: number;
 }
 
@@ -124,6 +126,8 @@ const formFromTask = (task: EditableTask | null | undefined, fallbackProject?: n
     start_date: task?.start_date || '',
     // Support existing tasks while the API transitions from due_date to end_date.
     end_date: task?.end_date || task?.due_date || '',
+    // HH:MM. A task saved before due times existed is due at the end of its end date.
+    due_time: task?.due_time ? task.due_time.slice(0, 5) : task?.id ? '23:59' : '',
     milestone: task?.milestone || 0,
 });
 
@@ -372,6 +376,8 @@ export function AddTaskModal({
             milestone: formData.milestone || null,
             start_date: formData.start_date,
             end_date: formData.end_date,
+            // Optional: empty is sent as null and the backend uses the end of the day (23:59).
+            due_time: formData.due_time || null,
         };
 
         try {
@@ -626,6 +632,20 @@ export function AddTaskModal({
                                 aria-invalid={!!errors.end_date || undefined}
                                 className={`${inputBase} ${inputTone(errors.end_date)}`} />
                             {errors.end_date && <p className="text-xs text-red-600 mt-1">{errors.end_date}</p>}
+                        </div>
+                        <div className="space-y-2">
+                            <label htmlFor="task-due-time" className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                                Due Time
+                            </label>
+                            <input id="task-due-time" type="time" value={formData.due_time}
+                                onChange={(e) => { setFormData({ ...formData, due_time: e.target.value }); clearError('due_time'); }}
+                                aria-invalid={!!errors.due_time || undefined}
+                                aria-describedby="task-due-time-help"
+                                className={`${inputBase} ${inputTone(errors.due_time)}`} />
+                            <p id="task-due-time-help" className="text-xs text-gray-500 dark:text-gray-400">
+                                If the task isn't completed by the end date and this time, the assignee is notified that it's overdue. Leave empty for the end of the day.
+                            </p>
+                            {errors.due_time && <p className="text-xs text-red-600 mt-1">{errors.due_time}</p>}
                         </div>
                     </div>
 

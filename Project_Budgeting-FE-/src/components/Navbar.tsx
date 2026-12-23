@@ -4,7 +4,7 @@ import { BarChart3, Bell, BriefcaseBusiness, CheckSquare, LayoutDashboard, LogOu
 import { useAppDispatch } from '../hooks/useAppDispatch';
 import { useAppSelector } from '../hooks/useAppSelector';
 import { useTheme } from '../hooks/useTheme';
-import axiosInstance from '../utils/axiosInstance';
+import axiosInstance, { clearSessionHint } from '../utils/axiosInstance';
 import { GlobalSearch } from './GlobalSearch';
 
 interface NavbarProps { userRole: 'admin' | 'user' | 'manager' | 'employee'; }
@@ -75,7 +75,12 @@ function useNotifications() {
   useEffect(() => {
     refresh();
     const interval = setInterval(refresh, 60000);
-    return () => clearInterval(interval);
+    // The Notifications page announces reads so the badge doesn't wait for the next poll.
+    window.addEventListener('notifications:changed', refresh);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('notifications:changed', refresh);
+    };
   }, [refresh]);
 
   const markRead = useCallback(async (id: number) => {
@@ -135,7 +140,19 @@ export const Navbar: React.FC<NavbarProps> = ({ userRole }) => {
 
   const items = useMemo(() => navigationItems.filter((item) => item.roles.includes(userRole.toLowerCase())), [userRole]);
   const go = (path: string) => { navigate(path); setMobileMenuOpen(false); };
-  const logout = () => { dispatch({ type: 'auth/logoutSuccess' }); navigate('/'); };
+  const logout = async () => {
+    // Revoke the refresh token and clear its httpOnly cookie on the server; without
+    // this a page reload would silently log the user back in. Log out locally
+    // even if the call fails (offline, server down).
+    try {
+      await axiosInstance.post('/accounts/logout/', null, { skipAuthRedirect: true });
+    } catch {
+      /* ignore */
+    }
+    clearSessionHint();
+    dispatch({ type: 'auth/logoutSuccess' });
+    navigate('/');
+  };
   const isActive = (path: string) => path === '/dashboard' ? location.pathname === path : location.pathname === path || location.pathname.startsWith(`${path}/`);
 
   const openNotifications = () => {
@@ -250,7 +267,7 @@ export const Navbar: React.FC<NavbarProps> = ({ userRole }) => {
               {notifications.loading ? (
                 <p className="p-4 text-sm text-gray-500 dark:text-gray-400">Loading…</p>
               ) : notifications.items.length === 0 ? (
-                <p className="p-4 text-sm text-gray-500 dark:text-gray-400">No new notifications.</p>
+                <p className="p-4 text-sm text-gray-500 dark:text-gray-400">No notifications yet.</p>
               ) : (
                 <ul className="divide-y divide-gray-100 dark:divide-gray-800">
                   {notifications.items.map((n) => (
@@ -273,6 +290,15 @@ export const Navbar: React.FC<NavbarProps> = ({ userRole }) => {
                   ))}
                 </ul>
               )}
+              <div className="sticky bottom-0 border-t border-gray-100 bg-white dark:border-gray-800 dark:bg-gray-900">
+                <button
+                  type="button"
+                  onClick={() => { setNotificationsOpen(false); navigate('/notifications'); }}
+                  className="w-full px-4 py-2.5 text-center text-xs font-semibold text-teal-700 hover:bg-gray-50 dark:text-teal-400 dark:hover:bg-gray-800"
+                >
+                  View all notifications
+                </button>
+              </div>
             </div>
           </>
         )}

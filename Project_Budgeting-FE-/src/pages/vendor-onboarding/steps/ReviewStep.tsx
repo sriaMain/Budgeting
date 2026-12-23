@@ -54,7 +54,7 @@ export const ReviewStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
   return (
     <div className="space-y-5">
       {status === 'approved' ? (
-        <Banner tone="ok" icon={<CheckCircle2 className="w-4 h-4" />}>This vendor is approved.</Banner>
+        <Banner tone="ok" icon={<CheckCircle2 className="w-4 h-4" />}>This vendor's onboarding is completed.</Banner>
       ) : underReview ? (
         <Banner tone="info" icon={<Clock className="w-4 h-4" />}>
           Submitted for approval{record?.current_stage ? ` · ${record.current_stage}` : ''}. The details are locked while under review.

@@ -9,7 +9,7 @@ from .views import (ProjectAPIView, ProjectBudgetAPIView, BudgetLineListCreateAP
   ProjectPeriodListAPIView, ProjectPeriodDetailAPIView,
   ResourceMasterRateAPIView, ResourceExportAPIView, ResourceImportTemplateAPIView, ResourceImportAPIView,
   ProjectInvoiceExportAPIView, ProjectInvoiceListAPIView, ProjectFilterOptionsAPIView,
-  ProjectFinancialSummaryAPIView, StopTaskTimerAPIView, TaskAPIView, TaskTimerStateAPIView,
+  ProjectFinancialSummaryAPIView, StopTaskTimerAPIView, TaskAPIView, OverdueTasksAPIView, TaskTimerStateAPIView,
  TimesheetAPIView, TimesheetEntryAPIView, SubmitTimesheetAPIView, StartTaskTimerAPIView,
   PauseTaskTimerAPIView, PendingExtraHoursAPIView, ReviewExtraHoursAPIView, RequestExtraHoursAPIView, ExtraHoursHistoryAPIView,
   TaskStatusChoicesView, ServiceUsersAPIView, TaskGroupedByStatusAPIView, TimesheetWeeklySummaryAPIView, TimesheetEmployeeAPIView, ProjectStatusChoicesView, ProjectNamesAPIView,
@@ -57,6 +57,7 @@ urlpatterns = [
 
     path('tasks/<int:project_id>/tasks/', TaskAPIView.as_view(), name='project-tasks-list'),  #project related tasks
     path('tasks/', TaskAPIView.as_view(), name='task-list-create'),
+    path('tasks/overdue/', OverdueTasksAPIView.as_view(), name='tasks-overdue'),  # admins: overdue tasks + notification status
     path('services/users/', ServiceUsersAPIView.as_view(), name='service-users-list'),
     path('tasks/<int:task_id>/', TaskAPIView.as_view(), name='task-detail'),
     path('search/', GlobalSearchAPIView.as_view(), name='global-search'),

@@ -199,7 +199,9 @@ const withScheme = (url: string) => {
   return v && !/^https?:\/\//i.test(v) ? `https://${v}` : v;
 };
 
-export function profilePayload(form: FreelancerFormState, mode: WizardMode, lastSavedStep?: number): FreelancerProfilePayload {
+export function profilePayload(
+  form: FreelancerFormState, mode: WizardMode, lastSavedStep?: number, completedStep?: WizardStepKey,
+): FreelancerProfilePayload {
   const same = form.temp_same_as_permanent;
   const temp = same ? form.permanent : form.temp;
   const payload: FreelancerProfilePayload = {
@@ -245,6 +247,8 @@ export function profilePayload(form: FreelancerFormState, mode: WizardMode, last
   };
   if (form.id_document_number.trim()) payload.id_document_number = form.id_document_number.trim();
   if (lastSavedStep) payload.last_saved_step = lastSavedStep;
+  // The server merges this into the stored list (review is never stored - submitting completes it).
+  if (completedStep && completedStep !== 'review') payload.completed_onboarding_steps = [completedStep];
   if (mode === 'admin') {
     payload.email = form.email.trim();
     payload.currency = form.currency;

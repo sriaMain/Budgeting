@@ -5,6 +5,7 @@ import { lookupIfsc, type IfscDetails } from '../../services/countries';
 import { IFSC_REGEX, normalizeBankValue, validateBankValues } from '../../utils/countryRules';
 import { applicableBankFields, type BankErrors, type BankFormValue } from './bankForm';
 import { CountrySelect } from './CountrySelect';
+import { DropdownField } from './DropdownField';
 import { FieldShell } from './FieldShell';
 import { INPUT_CLASS, INPUT_ERROR_CLASS } from './fieldStyles';
 
@@ -322,18 +323,17 @@ export const BankDetailsFields: React.FC<BankDetailsFieldsProps> = ({
         )}
 
         {applies.account_type && bank?.account_types && (
-          <FieldShell label="Account type" htmlFor={`${idPrefix}-account_type`} error={errorFor('account_type')}>
-            <select
-              id={`${idPrefix}-account_type`}
-              value={value.account_type}
-              disabled={disabled}
-              onChange={(e) => onChange({ account_type: e.target.value })}
-              className={`${INPUT_CLASS} ${errorFor('account_type') ? INPUT_ERROR_CLASS : ''}`}
-            >
-              <option value="">Select</option>
-              {bank.account_types.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-            </select>
-          </FieldShell>
+          <DropdownField
+            id={`${idPrefix}-account_type`}
+            label="Account type"
+            value={value.account_type}
+            onChange={(v) => onChange({ account_type: v })}
+            options={bank.account_types.map(([v, l]) => ({ value: v, label: l }))}
+            placeholder="Select account type"
+            error={errorFor('account_type')}
+            disabled={disabled}
+            allowClear={!!optional}
+          />
         )}
 
         {applies.swift_code &&

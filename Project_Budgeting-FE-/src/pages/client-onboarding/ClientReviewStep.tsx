@@ -5,7 +5,7 @@ import { Info, Loader2, ShieldCheck } from 'lucide-react';
 import { ReviewSection, FormSection, type ReviewRow } from '../../components/onboarding/OnboardingWizard';
 import { FieldShell } from '../../components/onboarding/FieldShell';
 import { INPUT_CLASS } from '../../components/onboarding/fieldStyles';
-import { SelectField } from '../../components/SelectField';
+import { DropdownField } from '../../components/onboarding/DropdownField';
 import { StatusBadge } from '../../components/StatusBadge';
 import { RequestChangesDialog } from '../../components/RequestChangesDialog';
 import type { CountryConfig } from '../../services/countries';
@@ -353,50 +353,50 @@ const ReviewerPanel: React.FC<ReviewerPanelProps> = ({ record, perms, onRecordCh
       {perms.edit_compliance && (
         <FormSection title="Compliance review" description="Screening results recorded by the reviewer. Saved separately from the client's details.">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
-            <SelectField
+            <DropdownField
               id="client-sanctions_screening_status"
               label="Sanctions screening"
               options={SANCTIONS_SCREENING_OPTIONS}
               value={compliance.sanctions_screening_status}
-              onChange={(e) => setCompliance((c) => ({ ...c, sanctions_screening_status: e.target.value as SanctionsScreeningStatus }))}
+              onChange={(v) => setCompliance((c) => ({ ...c, sanctions_screening_status: v as SanctionsScreeningStatus }))}
             />
             {!individual && (
-              <SelectField
+              <DropdownField
                 id="client-beneficial_ownership_status"
                 label="Beneficial ownership"
                 options={BENEFICIAL_OWNERSHIP_OPTIONS}
                 value={compliance.beneficial_ownership_status}
-                onChange={(e) => setCompliance((c) => ({ ...c, beneficial_ownership_status: e.target.value as BeneficialOwnershipStatus }))}
+                onChange={(v) => setCompliance((c) => ({ ...c, beneficial_ownership_status: v as BeneficialOwnershipStatus }))}
               />
             )}
-            <SelectField
+            <DropdownField
               id="client-tax_residency_status"
               label="Tax residency"
               options={TAX_RESIDENCY_STATUS_OPTIONS}
               value={compliance.tax_residency_status}
-              onChange={(e) => setCompliance((c) => ({ ...c, tax_residency_status: e.target.value as TaxResidencyStatus }))}
+              onChange={(v) => setCompliance((c) => ({ ...c, tax_residency_status: v as TaxResidencyStatus }))}
             />
-            <SelectField
+            <DropdownField
               id="client-risk_rating"
               label="Risk rating"
               options={RISK_RATING_OPTIONS}
               value={compliance.risk_rating}
-              onChange={(e) => setCompliance((c) => ({ ...c, risk_rating: e.target.value as RiskRating }))}
+              onChange={(v) => setCompliance((c) => ({ ...c, risk_rating: v as RiskRating }))}
             />
-            <SelectField
+            <DropdownField
               id="client-enhanced_due_diligence_status"
               label="Enhanced due diligence"
               options={ENHANCED_DUE_DILIGENCE_OPTIONS}
               value={compliance.enhanced_due_diligence_status}
-              onChange={(e) => setCompliance((c) => ({ ...c, enhanced_due_diligence_status: e.target.value as EnhancedDueDiligenceStatus }))}
+              onChange={(v) => setCompliance((c) => ({ ...c, enhanced_due_diligence_status: v as EnhancedDueDiligenceStatus }))}
             />
             {perms.approve && (
-              <SelectField
+              <DropdownField
                 id="client-kyc_flag"
                 label="Flag KYC status"
                 options={kycFlagOptions}
                 value={compliance.kyc_flag}
-                onChange={(e) => setCompliance((c) => ({ ...c, kyc_flag: e.target.value as KycStatus | '' }))}
+                onChange={(v) => setCompliance((c) => ({ ...c, kyc_flag: v as KycStatus | '' }))}
               />
             )}
             <div className="md:col-span-2">

@@ -54,3 +54,17 @@ export function formatMonthRange(month: string, fallback = '—'): string {
   const [y, m] = month.split('-').map(Number);
   return `${formatDate(new Date(y, m - 1, 1))} – ${formatDate(new Date(y, m, 0))}`;
 }
+
+/** Normalises a date to the API's YYYY-MM-DD, or null when blank/invalid. Accepts
+ * YYYY-MM-DD (native date inputs), DD-MM-YYYY / DD/MM/YYYY, ISO timestamps and Date objects. */
+export function toApiDate(value: DateInput): string | null {
+  if (typeof value === 'string') {
+    const s = value.trim();
+    if (!s) return null;
+    const dmy = /^(\d{2})[-/](\d{2})[-/](\d{4})$/.exec(s);
+    if (dmy) value = new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+    else if (/^\d{4}-\d{2}-\d{2}T/.test(s)) return s.slice(0, 10);
+  }
+  const d = toDate(value);
+  return d ? `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` : null;
+}

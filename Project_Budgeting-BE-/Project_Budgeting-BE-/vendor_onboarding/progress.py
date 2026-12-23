@@ -32,7 +32,7 @@ STEP_TITLES = {
     "banking": "Banking",
     "commercial": "Commercial",
     "documents": "KYC Documents",
-    "approved": "Review & Approval",
+    "approved": "Review & Submit",
 }
 
 # VendorChangeRequest.section -> the steps an open change request puts into "requires_review".
@@ -314,19 +314,9 @@ def vendor_requirement_issues(vendor):
             need(key, "documents", f"{rule['label']} must be verified", stage="approval", kind="invalid")
 
     # --- Approval-only checks (internal review) ---
-    kyc_status = kyc.kyc_status if kyc else "draft"
-    if kyc_status == "rejected":
-        need("kyc_status", "kyc", "KYC was rejected - blocking issue", stage="approval", kind="invalid")
-    elif kyc_status != "verified":
-        need("kyc_status", "kyc", f"KYC status must be Verified (currently {kyc.get_kyc_status_display() if kyc else 'Draft'})",
-             stage="approval", kind="invalid")
-    if kyc and kyc.risk_rating == "high" and not kyc.compliance_remarks:
-        need("compliance_remarks", "kyc", "High-risk vendor: record the enhanced review in Compliance Remarks", stage="approval", kind="invalid")
-    bank_status = bank.verification_status if bank else "not_verified"
-    if bank_status == "rejected":
-        need("bank_verification_status", "banking", "Bank verification was rejected - blocking issue", stage="approval", kind="invalid")
-    elif bank_status != "verified":
-        need("bank_verification_status", "banking", "Bank account must be verified by a reviewer", stage="approval", kind="invalid")
+    # The KYC review (KYC status / risk rating / compliance remarks) and the bank account
+    # verification no longer gate approval: their panels were removed from the onboarding form,
+    # so nobody could set them. The stored values are kept, and the reviewer API still accepts them.
     if any(cr.status == "open" for cr in vendor.change_requests.all()):
         need("change_requests", "approved", "Open change requests must be resolved", stage="approval", kind="invalid")
 
@@ -336,8 +326,8 @@ def vendor_requirement_issues(vendor):
 def compute_vendor_step_statuses(vendor, issues=None):
     """{step: 'pending' | 'in_progress' | 'completed' | 'requires_review' | 'failed'}.
 
-    A step is completed when it has no submission issue. Internal review results (KYC status,
-    bank verification) are approval issues, not step states, so the vendor portal and the admin
+    A step is completed when it has no submission issue. Internal review results (document
+    verification, open change requests) are approval issues, not step states, so the vendor portal and the admin
     views see the same steps and the same percentage."""
     issues = vendor_requirement_issues(vendor) if issues is None else issues
     profile = _related(vendor, "onboarding_profile")
@@ -356,10 +346,16 @@ def compute_vendor_step_statuses(vendor, issues=None):
         # .all() reuses the list view's prefetch.
         "documents": bool(vendor.pk) and len(vendor.documents.all()) > 0,
     }
+    # No false ticks: a step with nothing missing counts as completed only once the wizard's
+    # Save & Next recorded it (completed_onboarding_steps) or the vendor submitted the whole form.
+    # Merely having data, opening the step or Save Draft never ticks it.
+    recorded = set(vendor.completed_onboarding_steps or [])
+    past_draft = vendor.status not in ("invited", "draft")
     statuses = {}
     for step in VENDOR_ONBOARDING_STEPS[:-1]:
+        visited = step in recorded or past_draft
         if step not in submission_gaps:
-            statuses[step] = "completed"
+            statuses[step] = "completed" if visited else "pending"
         else:
             statuses[step] = "in_progress" if started[step] else "pending"
 

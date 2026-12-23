@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, FileText } from 'lucide-react';
 import { ApprovalTimeline } from './ApprovalTimeline';
+import { ConfirmDialog } from './ConfirmDialog';
 import type { VendorApprovalHistoryEvent } from '../types/vendorOnboarding.types';
 
 export interface ApprovalDrawerDocument {
@@ -31,6 +32,8 @@ interface ApprovalDrawerProps {
   rejectDisabledReason?: string;
   /** Which actions require a non-empty comment before they can be submitted. */
   requireCommentFor?: ApprovalAction[];
+  /** Ask before approving: the dialog's title and message. Omit to approve on the first click. */
+  confirmApprove?: { title: string; message: React.ReactNode };
 }
 
 /**
@@ -50,9 +53,11 @@ export const ApprovalDrawer: React.FC<ApprovalDrawerProps> = ({
   onReject,
   rejectDisabledReason,
   requireCommentFor = ['reject', 'request_changes'],
+  confirmApprove,
 }) => {
   const [comment, setComment] = useState('');
   const [pending, setPending] = useState<ApprovalAction | null>(null);
+  const [confirming, setConfirming] = useState(false);
 
   if (!isOpen) return null;
 
@@ -66,6 +71,8 @@ export const ApprovalDrawer: React.FC<ApprovalDrawerProps> = ({
       await handler(comment);
       setComment('');
       onClose();
+    } catch {
+      // The handler reports the failure (toast); the drawer stays open with the comment kept.
     } finally {
       setPending(null);
     }
@@ -179,7 +186,7 @@ export const ApprovalDrawer: React.FC<ApprovalDrawerProps> = ({
             )}
             <button
               type="button"
-              onClick={() => run('approve', onApprove)}
+              onClick={() => (confirmApprove ? setConfirming(true) : run('approve', onApprove))}
               disabled={pending !== null}
               className={`${actionButtonClass} bg-teal-800 hover:bg-teal-700 text-white`}
             >
@@ -188,6 +195,19 @@ export const ApprovalDrawer: React.FC<ApprovalDrawerProps> = ({
           </div>
         </div>
       </div>
+      {confirmApprove && (
+        <ConfirmDialog
+          isOpen={confirming}
+          onClose={() => setConfirming(false)}
+          onConfirm={async () => {
+            setConfirming(false);
+            await run('approve', onApprove);
+          }}
+          title={confirmApprove.title}
+          message={confirmApprove.message}
+          confirmLabel="Approve vendor"
+        />
+      )}
     </div>
   );
 };

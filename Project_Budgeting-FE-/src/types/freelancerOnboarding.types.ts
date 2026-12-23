@@ -104,6 +104,8 @@ export interface Freelancer extends FreelancerProfileFields {
     submitted_at: string | null;
     reviewed_at: string | null;
     last_saved_step: number;
+    /** Steps with a green tick: completed with Save & Next and still valid (server-derived). */
+    completed_steps?: string[];
     is_archived: boolean;
     /** Convenience masked PAN (e.g. "ABCDE****F") - never the full number. */
     pan_masked: string | null;
@@ -156,6 +158,8 @@ export interface FreelancerDetail extends Freelancer {
 /** The secure-link portal's view of the freelancer - no internal notes, rate or status. */
 export interface FreelancerPublic extends FreelancerProfileFields {
     last_saved_step: number;
+    /** Steps with a green tick: completed with Save & Next and still valid (server-derived). */
+    completed_steps?: string[];
     kyc_status: KycStatus;
     kyc_status_display: string;
     submitted_at: string | null;
@@ -204,6 +208,8 @@ export type FreelancerProfilePayload = Partial<{
     notice_period_days: number | string | null;
     timezone: string;
     last_saved_step: number;
+    /** Steps finished with Save & Next - merged into what is already stored. */
+    completed_onboarding_steps: string[];
     currency: string;
     rate: string | number | null;
     notes: string;

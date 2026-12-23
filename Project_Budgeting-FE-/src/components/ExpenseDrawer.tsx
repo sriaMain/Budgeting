@@ -21,10 +21,11 @@ interface ExpenseDrawerProps {
     onChanged?: () => void;
 }
 
+// Same values as the backend's ExpensePayment.PAYMENT_METHOD_CHOICES.
 const PAYMENT_METHODS = [
     { value: 'cash', label: 'Cash' },
     { value: 'bank_transfer', label: 'Bank Transfer' },
-    { value: 'cheque', label: 'Cheque' },
+    { value: 'check', label: 'Check' },
     { value: 'upi', label: 'UPI' },
     { value: 'card', label: 'Card' },
     { value: 'other', label: 'Other' },
@@ -189,7 +190,7 @@ export const ExpenseDrawer: React.FC<ExpenseDrawerProps> = ({ expenseId, onClose
                                     {payments.map((p) => (
                                         <li key={p.id} className="px-3 py-2 flex items-center justify-between gap-3 text-sm">
                                             <div className="min-w-0">
-                                                <p className="text-gray-900 dark:text-white">{fmtDate(p.payment_date)} · {label(p.payment_method)}</p>
+                                                <p className="text-gray-900 dark:text-white">{fmtDate(p.payment_date)} · {p.payment_method_display || label(p.payment_method)}</p>
                                                 {p.reference_no && <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{p.reference_no}</p>}
                                             </div>
                                             <span className="tabular-nums font-medium text-gray-900 dark:text-white">{money(p.amount)}</span>

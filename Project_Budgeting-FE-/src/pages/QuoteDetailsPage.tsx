@@ -44,6 +44,7 @@ interface QuoteData {
     author: string;
     has_project?: boolean;
     project?: { project_id: number; project_name: string } | null;
+    // null while a Draft has no client yet
     client: {
         id?: number;
         company_name: string;
@@ -51,7 +52,7 @@ interface QuoteData {
         city: string;
         state: string;
         country: string;
-    };
+    } | null;
     client_id?: number;
     poc_details?: {
         id: number;
@@ -182,7 +183,7 @@ export default function QuoteDetailsPage({
         if (quoteData?.project?.project_id) {
             navigate(`/projects/${quoteData.project.project_id}?tab=Finances`);
         } else {
-            navigate('/pipeline');
+            navigate(quoteData?.status === 'Draft' ? '/pipeline?view=drafts' : '/pipeline');
         }
     };
 
@@ -217,6 +218,8 @@ export default function QuoteDetailsPage({
 
     // Check if quote is confirmed
     const isConfirmed = quoteData.status?.toLowerCase() === 'confirmed';
+    // A draft is not in the pipeline yet: it can be viewed, edited or downloaded, not shared or sent.
+    const isDraft = quoteData.status === 'Draft';
 
     return (
         <Layout userRole={userRole} currentPage={currentPage} onNavigate={onNavigate}>
@@ -263,14 +266,14 @@ export default function QuoteDetailsPage({
                         <div className="md:col-span-2">
                             <InfoDisplay
                                 label="Client"
-                                value={
+                                value={quoteData.client ? (
                                     <div>
                                         <span className="font-semibold dark:text-gray-100">{quoteData.client.company_name}</span>
                                         <span className="text-sm text-gray-500 ml-2 dark:text-gray-400">
                                             {quoteData.client.city}, {quoteData.client.state}, {quoteData.client.country}
                                         </span>
                                     </div>
-                                }
+                                ) : '—'}
                             />
                         </div>
                         {quoteData.call_center_name && (
@@ -377,6 +380,12 @@ export default function QuoteDetailsPage({
                         {isActionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText size={18} />}
                         <span>PDF</span>
                     </button>
+                    {isDraft && (
+                        <p className="text-sm text-gray-500 dark:text-gray-400">
+                            Draft · not in the pipeline. Edit it to finish, then Submit it from the form.
+                        </p>
+                    )}
+                    {!isDraft && (<>
                     <button
                         onClick={handleShare}
                         disabled={isActionLoading}
@@ -393,6 +402,7 @@ export default function QuoteDetailsPage({
                         {isActionLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send size={18} />}
                         <span>Send</span>
                     </button>
+                    </>)}
                 </div>
             </div>
 
@@ -406,12 +416,12 @@ export default function QuoteDetailsPage({
                 }}
                 quoteId={quoteData.quote_no}
                 quoteName={quoteData.quote_name}
-                clientName={quoteData.client.company_name}
+                clientName={quoteData.client?.company_name ?? ''}
                 authorName={quoteData.author}
             />
 
             {/* Add POC Modal */}
-            {isAddPOCModalOpen && quoteData && (quoteData.client_id || quoteData.client.id) && (
+            {isAddPOCModalOpen && quoteData && quoteData.client && (quoteData.client_id || quoteData.client.id) && (
                 <AddPOCModal
                     companyId={quoteData.client_id || quoteData.client.id!}
                     companyName={quoteData.client.company_name}

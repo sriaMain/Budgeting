@@ -4,10 +4,9 @@ import axiosInstance from '../utils/axiosInstance';
 
 export type ProductType = 'service' | 'consumable' | 'digital';
 export type CatalogKind = 'service' | 'product';
-export type ServiceDeliveryType = '' | 'fixed_price' | 'time_material' | 'hourly' | 'daily' | 'milestone' | 'retainer' | 'subscription';
 export type EngagementType = '' | 'fixed' | 'time_and_material';
-export type ProcurementType = '' | 'subcontract' | 'freelancer' | 'software_license' | 'cloud' | 'hardware' | 'other';
-export type DeliveryTeamType = '' | 'internal' | 'freelancer' | 'vendor' | 'mixed';
+export type ProcurementType = '' | 'subcontract' | 'contractor' | 'software_license' | 'cloud' | 'hardware' | 'other';
+export type PaymentType = '' | 'one_time' | 'advance' | 'milestone' | 'installment' | 'monthly' | 'quarterly' | 'half_yearly' | 'annual';
 export type InvoicingPolicy = 'ordered' | 'delivered';
 export type BillingMethod = '' | 'fixed' | 'hourly' | 'milestone';
 
@@ -24,7 +23,6 @@ export interface CatalogItem {
   product_type: ProductType;
   internal_notes: string;
   short_description: string;
-  service_delivery_type: ServiceDeliveryType;
   category_icon: string | null;
   can_be_sold: boolean;
   sales_price: string;
@@ -39,6 +37,7 @@ export interface CatalogItem {
   currency: string;
   default_discount_percent: string;
   payment_terms_days: number | null;
+  payment_type: PaymentType;
   default_engagement_type: EngagementType;
   default_contract_months: number | null;
   can_be_purchased: boolean;
@@ -52,13 +51,8 @@ export interface CatalogItem {
   preferred_vendor_name: string | null;
   vendor_reference: string;
   cost_currency: string;
-  procurement_type: ProcurementType;
-  department_name: string;
-  suggested_designations: string[] | null;
-  default_cost_rate: string | null;
-  default_billing_rate: string | null;
-  estimated_hours: string | null;
-  delivery_team_type: DeliveryTeamType;
+  /** Older records may still hold the retired 'freelancer' value - see normalizeProcurementType. */
+  procurement_type: ProcurementType | 'freelancer';
   /** Only present for users with catalog.accounting.view. */
   income_account?: number | null;
   income_account_label?: string | null;
@@ -75,13 +69,12 @@ export interface CatalogItem {
 /** Fields the create / edit form sends. */
 export type CatalogItemInput = Partial<Pick<CatalogItem,
   | 'product_service_name' | 'description' | 'is_active' | 'internal_reference' | 'product_type' | 'internal_notes'
-  | 'short_description' | 'service_delivery_type'
+  | 'short_description'
   | 'can_be_sold' | 'sales_price' | 'uom' | 'sales_tax' | 'invoicing_policy' | 'billing_method'
-  | 'currency' | 'default_discount_percent' | 'payment_terms_days' | 'default_engagement_type' | 'default_contract_months'
+  | 'currency' | 'default_discount_percent' | 'payment_terms_days' | 'payment_type' | 'default_engagement_type' | 'default_contract_months'
   | 'can_be_purchased' | 'cost_price' | 'purchase_description' | 'purchase_uom' | 'purchase_tax' | 'preferred_vendor'
-  | 'vendor_reference' | 'cost_currency' | 'procurement_type'
-  | 'department_name' | 'suggested_designations' | 'default_cost_rate' | 'default_billing_rate' | 'estimated_hours'
-  | 'delivery_team_type' | 'income_account' | 'expense_account'>> & { product_group?: number | null };
+  | 'vendor_reference' | 'cost_currency'
+  | 'income_account' | 'expense_account'>> & { product_group?: number | null; procurement_type?: ProcurementType };
 
 export interface CatalogCategory {
   id: number;
@@ -105,7 +98,6 @@ export interface CatalogRelated {
   purchase_orders: RelatedList<{ id: number; number: string; status: string; vendor: string | null; date: string; total: string | null }>;
   projects: RelatedList<{ id: number; name: string; status: string; start_date: string; end_date: string }>;
 }
-export interface ResourceOptions { departments: string[]; designations: string[] }
 
 export interface UnitOfMeasure { id: number; code: string; name: string; category: string; is_active: boolean; }
 export interface CatalogTax { id: number; name: string; rate: string; scope: 'sale' | 'purchase' | 'both'; is_active: boolean; }
@@ -129,8 +121,6 @@ export const updateCatalogCategory = async (id: number, data: CategoryInput): Pr
   (await axiosInstance.put(`/product-groups/${id}/`, data)).data;
 export const getCatalogRelated = async (id: number): Promise<CatalogRelated> =>
   (await axiosInstance.get(`/product-services/${id}/related/`)).data;
-export const getResourceOptions = async (): Promise<ResourceOptions> =>
-  (await axiosInstance.get('/catalog-resource-options/')).data;
 export const getUnitsOfMeasure = async (): Promise<UnitOfMeasure[]> => (await axiosInstance.get('/units-of-measure/')).data;
 export const getCatalogTaxes = async (): Promise<CatalogTax[]> => (await axiosInstance.get('/taxes/')).data;
 export const getCatalogPermissions = async (): Promise<CatalogPermissions> => (await axiosInstance.get('/catalog-permissions/')).data;
@@ -147,22 +137,26 @@ export const PRODUCT_TYPE_LABELS: Record<ProductType, string> = {
 };
 export const kindOf = (item: Pick<CatalogItem, 'product_type'>): CatalogKind => (item.product_type === 'service' ? 'service' : 'product');
 
-export const DELIVERY_TYPES: { value: Exclude<ServiceDeliveryType, ''>; label: string; hint: string }[] = [
-  { value: 'fixed_price', label: 'Fixed-Price Project', hint: 'One agreed price for the scope' },
-  { value: 'time_material', label: 'Time & Material', hint: 'Billed on hours / days worked' },
-  { value: 'hourly', label: 'Hourly Service', hint: 'Priced per hour' },
-  { value: 'daily', label: 'Daily Service', hint: 'Priced per day' },
-  { value: 'milestone', label: 'Milestone-Based Project', hint: 'Billed as milestones complete' },
-  { value: 'retainer', label: 'Monthly Retainer', hint: 'Fixed monthly fee' },
-  { value: 'subscription', label: 'Recurring Subscription', hint: 'Recurring plan, e.g. hosting or AMC' },
-];
-export const deliveryLabel = (v: ServiceDeliveryType) => DELIVERY_TYPES.find((d) => d.value === v)?.label ?? '';
 export const PROCUREMENT_LABELS: Record<Exclude<ProcurementType, ''>, string> = {
-  subcontract: 'Subcontracted development', freelancer: 'Freelancer / contractor',
+  subcontract: 'Subcontracted development', contractor: 'Contractor',
   software_license: 'Software licence / subscription', cloud: 'Cloud / hosting', hardware: 'Hardware', other: 'Other third-party',
 };
-export const DELIVERY_TEAM_LABELS: Record<Exclude<DeliveryTeamType, ''>, string> = {
-  internal: 'Internal team', freelancer: 'Freelancers', vendor: 'Vendor / partner', mixed: 'Mixed team',
+/** The retired 'freelancer' option was labelled "Freelancer / contractor"; it now reads as Contractor. */
+export const normalizeProcurementType = (v: CatalogItem['procurement_type'] | null | undefined): ProcurementType =>
+  (v === 'freelancer' ? 'contractor' : v ?? '');
+export const procurementLabel = (v: CatalogItem['procurement_type'] | null | undefined): string => {
+  const key = normalizeProcurementType(v);
+  return key ? PROCUREMENT_LABELS[key] : '';
+};
+export const PAYMENT_TYPE_LABELS: Record<Exclude<PaymentType, ''>, string> = {
+  one_time: 'One-Time Payment',
+  advance: 'Advance Payment',
+  milestone: 'Milestone-Based Payment',
+  installment: 'Installment Payment',
+  monthly: 'Monthly Payment',
+  quarterly: 'Quarterly Payment',
+  half_yearly: 'Half-Yearly Payment',
+  annual: 'Annual Payment',
 };
 export const ENGAGEMENT_LABELS: Record<Exclude<EngagementType, ''>, string> = {
   fixed: 'Fixed Budget / Milestone-Based', time_and_material: 'Time & Material (T&M)',

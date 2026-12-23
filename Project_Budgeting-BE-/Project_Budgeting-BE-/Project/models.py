@@ -8,6 +8,15 @@ from django.utils import timezone
 from decimal import Decimal
 
 
+def _name_changed(instance, field, update_fields=None):
+    """True when saving `instance` will change `field` on an existing row."""
+    if instance._state.adding or instance.pk is None:
+        return False
+    if update_fields is not None and field not in update_fields:
+        return False
+    return type(instance).objects.filter(pk=instance.pk).exclude(**{field: getattr(instance, field)}).exists()
+
+
 class Project(models.Model):
 
     STATUS_CHOICES = [
@@ -108,6 +117,9 @@ class Project(models.Model):
     default="planning"
 )
     project_no = models.AutoField(primary_key=True)
+    # Stable code shown to people and sent to AIRA HRMS (project_code): set once from the project
+    # number when the project is created (PRJ-001, PRJ-002 ...) and never changed after that.
+    project_code = models.CharField(max_length=50, unique=True, null=True, blank=True, editable=False)
     project_name = models.CharField(max_length=255, unique=True)
     project_type = models.CharField(max_length=20, choices=PROJECT_TYPE_CHOICES)
     client = models.ForeignKey('client.Company', on_delete=models.SET_NULL, null=True, blank=True)
@@ -128,6 +140,11 @@ class Project(models.Model):
     poc_id = models.PositiveIntegerField(
         null=True, blank=True,
         help_text="ID of the POC in accounts.Account (employee) or accounts.Vendor (vendor/freelancer), per poc_type.",
+    )
+    # The client's point of contact for this project (client.POC of the project's client) -
+    # not the internal POC above (poc_type / poc_id). Taken from the quotation on creation.
+    client_poc = models.ForeignKey(
+        'client.POC', on_delete=models.SET_NULL, null=True, blank=True, related_name='projects'
     )
     created_from_quotation = models.OneToOneField(
         'product_group.Quote',
@@ -176,16 +193,34 @@ class Project(models.Model):
                 self.profit_center = self.created_from_quotation.profit_center
             if not self.gl_account:
                 self.gl_account = self.created_from_quotation.gl_account
+            if (self._state.adding and not self.client_poc_id and self.created_from_quotation.poc_id
+                    and self.created_from_quotation.poc.company_id == self.client_id):
+                self.client_poc = self.created_from_quotation.poc
             if not self.contract_value:
-                # Contract Value excludes GST: the quote's sub_total is its
-                # pre-tax base amount, while total_amount includes tax_percentage.
-                self.contract_value = self.created_from_quotation.sub_total
+                # Contract Value excludes GST: the quote's pre-tax amount (sub_total less its
+                # discount), while total_amount includes tax_percentage. Kept in step with
+                # later quote edits by Quote._sync_project_contract_value().
+                self.contract_value = self.created_from_quotation.pre_tax_amount
 
         if self.end_date < self.start_date:
             raise ValidationError("End date cannot be before start date.")
 
         self.full_clean()
+        renamed = _name_changed(self, 'project_name', kwargs.get('update_fields'))
         super().save(*args, **kwargs)
+        if renamed:
+            # Each task carries its project name in the Helpdesk API (/api/v1/tasks/): a rename
+            # marks the tasks changed so a poll with updated_since picks up the new name.
+            Task.objects.filter(project=self).update(modified_at=timezone.now())
+        if not self.project_code:
+            # The number is only known after the first insert; a queryset update sets the code
+            # without a second full save (no repeated signals / validation).
+            self.project_code = self.code_for(self.project_no)
+            Project.objects.filter(pk=self.pk, project_code__isnull=True).update(project_code=self.project_code)
+
+    @staticmethod
+    def code_for(project_no):
+        return f"PRJ-{project_no:03d}"
 
     @property
     def quotation_tax_percentage(self):
@@ -544,7 +579,11 @@ class Milestone(models.Model):
 
     def save(self, *args, **kwargs):
         self.full_clean()
+        renamed = _name_changed(self, 'name', kwargs.get('update_fields'))
         super().save(*args, **kwargs)
+        if renamed:
+            # As for a project rename: the Helpdesk task feed then delivers the new milestone name.
+            Task.objects.filter(milestone=self).update(modified_at=timezone.now())
 
     # ---------------------------
     # Derived financials (Section 14: never store what can be computed)
@@ -897,6 +936,18 @@ class Task(models.Model):
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='planned')
     start_date = models.DateField(null=True, blank=True)
     due_date = models.DateField(null=True, blank=True)
+    # Time of day the task is due on due_date, in settings.TASK_DEADLINE_TIME_ZONE. Blank on
+    # older tasks: their deadline is the end of the due date (see Project/overdue.py).
+    due_time = models.TimeField(null=True, blank=True)
+    # The assignee's registered email when the task was assigned, kept in step with
+    # assigned_to on save. Overdue emails go to the account's current address.
+    assigned_to_email = models.EmailField(blank=True, default='')
+    # The admin who last assigned the task (named in the overdue email).
+    assigned_by = models.ForeignKey(
+        "accounts.Account",
+        on_delete=models.SET_NULL,
+        null=True, blank=True, related_name='tasks_assigned_by_me'
+    )
     created_at = models.DateTimeField(default=timezone.now)
     modified_at = models.DateTimeField(auto_now=True)
     created_by = models.ForeignKey(
@@ -909,8 +960,83 @@ class Task(models.Model):
         null=True, blank=True, related_name='modified_tasks'
     )
 
+    # Overdue tracking (Project/overdue.py). One overdue event per deadline and assignee:
+    # set by the scheduler when the deadline passes on an open task; cleared when the
+    # deadline or the assignee changes, so the next deadline gets its own event.
+    OVERDUE_EMAIL_STATUS_CHOICES = [
+        ('', 'Not sent'),
+        ('sending', 'Sending'),
+        ('sent', 'Sent'),
+        ('failed', 'Failed'),
+        ('skipped', 'Skipped (no email address)'),
+    ]
+    overdue_at = models.DateTimeField(null=True, blank=True)
+    overdue_notified_at = models.DateTimeField(null=True, blank=True)
+    overdue_email_status = models.CharField(
+        max_length=10, choices=OVERDUE_EMAIL_STATUS_CHOICES, blank=True, default=''
+    )
+    overdue_email_attempts = models.PositiveSmallIntegerField(default=0)
+    overdue_email_attempted_at = models.DateTimeField(null=True, blank=True)
+    overdue_email_sent_at = models.DateTimeField(null=True, blank=True)
+    # A short error code (core.email_service.describe_email_error), never the raw error.
+    overdue_email_error = models.CharField(max_length=100, blank=True, default='')
+    # Follow-up reminders already started for this overdue event (Project/overdue.py): each one
+    # sends one more notification and email, TASK_OVERDUE_REMINDER_EVERY_HOURS after the last.
+    overdue_reminder_count = models.PositiveSmallIntegerField(default=0)
+
+    OVERDUE_TRACKING_RESET = {
+        'overdue_at': None,
+        'overdue_notified_at': None,
+        'overdue_email_status': '',
+        'overdue_email_attempts': 0,
+        'overdue_email_attempted_at': None,
+        'overdue_email_sent_at': None,
+        'overdue_email_error': '',
+        'overdue_reminder_count': 0,
+    }
+
     def __str__(self):
         return self.title
+
+    def save(self, *args, **kwargs):
+        email = (self.assigned_to.email or '') if self.assigned_to_id and self.assigned_to else ''
+        if email != self.assigned_to_email:
+            self.assigned_to_email = email
+            if kwargs.get('update_fields') is not None:
+                kwargs['update_fields'] = set(kwargs['update_fields']) | {'assigned_to_email'}
+
+        # A full save of an existing task must not write back stale overdue fields: an instance
+        # loaded before the scheduler marked the task would clear the marker, and the next run
+        # would notify again. Those fields are written only by the scheduler (queryset updates)
+        # and by the reset below, when the deadline or the assignee has changed.
+        if self.pk and not self._state.adding and kwargs.get('update_fields') is None and not kwargs.get('force_insert'):
+            stored = type(self).objects.filter(pk=self.pk).values(
+                'due_date', 'due_time', 'assigned_to_id', 'overdue_at'
+            ).first()
+            if stored is not None:
+                changed = (
+                    stored['due_date'] != self.due_date
+                    or stored['due_time'] != self.due_time
+                    or stored['assigned_to_id'] != self.assigned_to_id
+                )
+                fields = {f.name for f in self._meta.concrete_fields if not f.primary_key}
+                if stored['overdue_at'] and changed:
+                    self.reset_overdue_tracking()
+                else:
+                    fields -= set(self.OVERDUE_TRACKING_RESET)
+                kwargs['update_fields'] = fields
+        super().save(*args, **kwargs)
+
+    @property
+    def is_overdue(self):
+        """Marked overdue by the scheduler and still open."""
+        from Project.overdue import CLOSED_TASK_STATUSES
+        return bool(self.overdue_at) and self.status not in CLOSED_TASK_STATUSES
+
+    def reset_overdue_tracking(self):
+        """Start a fresh overdue event (new deadline or new assignee). Caller saves."""
+        for field, value in self.OVERDUE_TRACKING_RESET.items():
+            setattr(self, field, value)
 
     @property
     def consumed_hours(self):

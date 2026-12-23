@@ -1144,6 +1144,11 @@ class PurchaseOrderCreateAPIView(APIView):
 
         # 🔗 Fetch objects safely
         quote = get_object_or_404(Quote, quote_no=quote_no)
+        if quote.status == "Draft":
+            return Response(
+                {"error": "A purchase order can't be raised on a draft quotation. Submit it first."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         # Only an approved vendor can receive a PO - an in-progress onboarding
         # request must not be usable here.
         vendor = get_object_or_404(Vendor, id=vendor_id, status="approved")
@@ -2248,6 +2253,8 @@ class ExpensePaymentAPIView(APIView):
         return Response(
             {
                 "message": "Payment added successfully",
+                # The saved payment, with payment_method / payment_method_display as stored.
+                "payment": ExpensePaymentSerializer(payment).data,
                 "expense_id": expense.id,
                 "expense_amount": expense.amount,
                 "total_paid": expense.total_paid(),

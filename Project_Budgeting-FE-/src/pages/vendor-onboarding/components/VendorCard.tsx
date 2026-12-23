@@ -1,9 +1,9 @@
 import { formatDate as toDMY } from '../../../utils/date';
 import React from 'react';
-import { Archive, ArchiveRestore, Star } from 'lucide-react';
+import { Archive, ArchiveRestore, Mail, Star } from 'lucide-react';
 import { StatusBadge } from '../../../components/StatusBadge';
 import type { VendorOnboardingDetail } from '../../../types/vendorOnboarding.types';
-import { formatAmount, fyLabel, vendorOnboarding, vendorStatusLabel } from './vendorDisplay';
+import { formatAmount, fyLabel, INVITATION_STATUS, vendorOnboarding, vendorStatusLabel } from './vendorDisplay';
 
 const initials = (name: string) =>
   (name || '?')
@@ -22,9 +22,14 @@ interface VendorCardProps {
   onEdit: () => void;
   onArchive: () => void;
   onUnarchive: () => void;
+  /** Re-send the registration link (rotates it). Re-opens a rejected vendor for resubmission. */
+  onResend?: () => void;
 }
 
-export const VendorCard: React.FC<VendorCardProps> = ({ vendor, selected, onSelect, onEdit, onArchive, onUnarchive }) => {
+// Before submission the admin follows the invitation; afterwards the status badge says it all.
+const RESENDABLE = ['invited', 'draft', 'action_required', 'rejected'];
+
+export const VendorCard: React.FC<VendorCardProps> = ({ vendor, selected, onSelect, onEdit, onArchive, onUnarchive, onResend }) => {
   const f = vendor.financials;
   const consumption = f?.po_consumption_percent;
   const subtitle = vendor.service_categories?.length ? vendor.service_categories.join(', ') : vendor.vendor_type_display;
@@ -32,6 +37,9 @@ export const VendorCard: React.FC<VendorCardProps> = ({ vendor, selected, onSele
   const headcount = vendor.onboarding_profile?.headcount ?? null;
   // The onboarding form opens read-only when the user can't change anything.
   const canEdit = !!(vendor.permissions?.edit || vendor.permissions?.edit_master);
+  const invitation = vendor.invitation_status ? INVITATION_STATUS[vendor.invitation_status] : null;
+  const showInvitation = !!invitation && !!vendor.email && RESENDABLE.includes(vendor.status);
+  const canResend = showInvitation && !!onResend && !!vendor.permissions?.send_email && !vendor.is_archived;
 
   return (
     <div
@@ -69,6 +77,26 @@ export const VendorCard: React.FC<VendorCardProps> = ({ vendor, selected, onSele
           </span>
         </div>
       </div>
+
+      {showInvitation && invitation && (
+        <div className="flex items-center justify-between gap-2 -mt-1 text-xs" onClick={(e) => e.stopPropagation()}>
+          <span className="flex items-center gap-1.5 min-w-0 text-gray-500 dark:text-gray-400" title={vendor.email}>
+            <Mail className="w-3.5 h-3.5 shrink-0" />
+            Invitation
+            <StatusBadge status={vendor.invitation_status!} variant={invitation.variant} label={invitation.label} className="!px-2 !py-0.5" />
+          </span>
+          {canResend && (
+            <button
+              type="button"
+              onClick={onResend}
+              className="font-semibold text-blue-600 hover:underline dark:text-violet-400"
+              title={vendor.status === 'rejected' ? 'Send a new link so the vendor can correct and resubmit' : 'Send a new link (the old one stops working)'}
+            >
+              Resend
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Commercials - spend from vendor bills; headcount from the vendor profile */}
       <div className="grid grid-cols-2 gap-3">

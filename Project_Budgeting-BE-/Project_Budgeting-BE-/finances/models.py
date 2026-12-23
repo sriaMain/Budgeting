@@ -916,11 +916,14 @@ class Expense(models.Model):
 
 class ExpensePayment(models.Model):
 
+    # The values the Record Payment forms send (ExpenseDrawer / ExpenseDetailsPage) - keep in step.
     PAYMENT_METHOD_CHOICES = [
-        ('bank', 'Bank Transfer'),
-        ('upi', 'UPI'),
         ('cash', 'Cash'),
+        ('bank_transfer', 'Bank Transfer'),
+        ('check', 'Check'),
+        ('upi', 'UPI'),
         ('card', 'Card'),
+        ('other', 'Other'),
     ]
 
     expense = models.ForeignKey(

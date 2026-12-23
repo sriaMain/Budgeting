@@ -29,7 +29,18 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # SECURITY WARNING: keep the secret key used in production secret! Set a real
 # value in .env (SECRET_KEY=...) - never hard-code one here, this file is
 # committed to a public repo.
-SECRET_KEY = os.environ.get("SECRET_KEY", "django-insecure-CHANGE-ME-for-local-dev-only")
+# Required environment variables are checked here, at startup, so a missing
+# one fails loudly instead of the app running with an insecure fallback.
+from django.core.exceptions import ImproperlyConfigured
+
+_REQUIRED_ENV_VARS = ["SECRET_KEY"]
+_missing_env = [name for name in _REQUIRED_ENV_VARS if not os.environ.get(name, "").strip()]
+if _missing_env:
+    raise ImproperlyConfigured(
+        "Missing required environment variable(s): " + ", ".join(_missing_env)
+        + ". Set them in .env (see .env.example)."
+    )
+SECRET_KEY = os.environ["SECRET_KEY"].strip()
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.environ.get("DEBUG", "False") == "True"
@@ -64,6 +75,10 @@ INSTALLED_APPS = [
     'rest_framework',
     'accounts',
     'rest_framework_simplejwt',
+    # Lets logout revoke the refresh token (and makes BLACKLIST_AFTER_ROTATION real).
+    'rest_framework_simplejwt.token_blacklist',
+    # OpenAPI schema + Swagger UI at /api/schema/ and /api/docs/ (no models, no migrations).
+    'drf_spectacular',
     'corsheaders',
     # 'module',
     'product_group',
@@ -93,19 +108,42 @@ CACHES = {
     }
 }
 
-CHANNEL_LAYERS = {
-    "default": {
-        # RedisChannelLayer (channels_redis.core) requires Redis >= 5.0 (BZPOPMIN).
-        # The local Redis server is the old 3.0.504 Windows build, so we use the
-        # Pub/Sub-based layer instead, which only needs SUBSCRIBE/PUBLISH and
-        # works on any Redis version. This app only uses group_add/group_discard/
-        # group_send (no point-to-point channel_layer.send), which PubSub fully supports.
-        "BACKEND": "channels_redis.pubsub.RedisPubSubChannelLayer",
-        "CONFIG": {
-            "hosts": [os.environ.get("CHANNEL_LAYERS_REDIS_URL", "redis://127.0.0.1:6379/5")],
+# Channel layer for the timer websocket (/ws/timer/).
+#   CHANNEL_LAYER_BACKEND=redis  (default, and the only option in production)
+#   CHANNEL_LAYER_BACKEND=memory (local development only, honoured only when DEBUG=True)
+# The in-memory layer works only inside one process, so it is never a substitute
+# for Redis in production. Note that Redis is still needed for CACHES below
+# (OTP rate limits, dashboard caches, running-timer state).
+CHANNEL_LAYER_BACKEND = os.environ.get("CHANNEL_LAYER_BACKEND", "redis").strip().lower()
+if CHANNEL_LAYER_BACKEND not in ("redis", "memory"):
+    raise ImproperlyConfigured("CHANNEL_LAYER_BACKEND must be 'redis' or 'memory'.")
+if CHANNEL_LAYER_BACKEND == "memory" and not DEBUG:
+    raise ImproperlyConfigured(
+        "CHANNEL_LAYER_BACKEND=memory is for local development only (DEBUG=True). "
+        "Production must use Redis: set CHANNEL_LAYERS_REDIS_URL."
+    )
+
+if CHANNEL_LAYER_BACKEND == "memory":
+    CHANNEL_LAYERS = {"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}}
+else:
+    CHANNEL_LAYERS = {
+        "default": {
+            # RedisChannelLayer (channels_redis.core) requires Redis >= 5.0 (BZPOPMIN).
+            # The local Redis server is the old 3.0.504 Windows build, so we use the
+            # Pub/Sub-based layer instead, which only needs SUBSCRIBE/PUBLISH and
+            # works on any Redis version. This app only uses group_add/group_discard/
+            # group_send (no point-to-point channel_layer.send), which PubSub fully supports.
+            "BACKEND": "channels_redis.pubsub.RedisPubSubChannelLayer",
+            "CONFIG": {
+                "hosts": [{
+                    "address": os.environ.get("CHANNEL_LAYERS_REDIS_URL", "redis://127.0.0.1:6379/5"),
+                    # Fail fast (instead of hanging a request/websocket) when Redis is down.
+                    "socket_connect_timeout": 3,
+                    "socket_timeout": 5,
+                }],
+            },
         },
-    },
-}
+    }
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
@@ -152,10 +190,12 @@ if DATABASE_URL:
         "default": dj_database_url.config(default=DATABASE_URL, conn_max_age=600, conn_health_checks=True),
     }
 else:
+    # Local SQLite. SQLITE_DB_NAME picks the file (relative to this folder), so a
+    # fresh database can be used without touching the old db.sqlite3.
     DATABASES = {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
-            "NAME": BASE_DIR / "db.sqlite3",
+            "NAME": BASE_DIR / os.environ.get("SQLITE_DB_NAME", "db.sqlite3").strip(),
             "OPTIONS": {
                 "timeout": 30,
             }
@@ -209,13 +249,21 @@ STATICFILES_DIRS = [os.path.join(BASE_DIR, 'static')]
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 REST_FRAMEWORK = {
+    # JWT first: the frontend sends a Bearer token, and with JWT first an
+    # unauthenticated request gets 401 (not 403). Session auth stays for the
+    # browsable API / Django admin users.
     "DEFAULT_AUTHENTICATION_CLASSES": [
+        "rest_framework_simplejwt.authentication.JWTAuthentication",
         "rest_framework.authentication.SessionAuthentication",
     ],
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
     "EXCEPTION_HANDLER": "myproject.exceptions.custom_exception_handler",
+    # drf-spectacular's AutoSchema with Swagger tags matching the endpoint index's modules.
+    "DEFAULT_SCHEMA_CLASS": "myproject.api_docs.BudgetingAutoSchema",
+    # Keep the real path parameter names in the schema (<int:pk> stays {pk}, not {id}).
+    "SCHEMA_COERCE_PATH_PK": False,
     "DEFAULT_THROTTLE_RATES": {
         # Public, token-authenticated vendor/freelancer onboarding endpoints -
         # no login, so they're rate-limited per IP instead of per user.
@@ -232,6 +280,54 @@ REST_FRAMEWORK = {
         "aira_resource_assignments": "600/hour",
         # The helpdesk application reading the project list (server-to-server, API key).
         "helpdesk_projects": "1200/hour",
+    },
+}
+
+# --- Endpoint index ("/" and "/api/", core/endpoint_index.py) ---
+# On by default only in DEBUG; ENDPOINT_INDEX_ENABLED=True/False in .env turns it on or off
+# regardless of DEBUG. When off, both URLs answer 404. It lists routes, view names and
+# authentication types only - no settings, secrets or data.
+ENDPOINT_INDEX_ENABLED = os.environ.get("ENDPOINT_INDEX_ENABLED", str(DEBUG)).strip().lower() in ("1", "true", "yes")
+# Route regexes (as Django tries them, e.g. "api/test/") left out of the index, besides the
+# static/media helpers which are always skipped.
+ENDPOINT_INDEX_EXCLUDE = [
+    r"^admin/",
+    r"^favicon\.ico$",
+    r"(^|/)emails/preview/",   # DEBUG-only email template previews
+    r"^api/test/$",            # test / diagnostic routes
+    r"^api/test-email/$",
+    r"^api/roles/cache-test/$",
+]
+
+# --- API documentation (/api/docs/ Swagger UI, /api/schema/ OpenAPI) ---
+# Public while API_DOCS_PUBLIC is true - by default only in DEBUG; staff-only otherwise.
+# The schema lists routes and field names only: no settings, secrets or data.
+API_DOCS_PUBLIC = os.environ.get("API_DOCS_PUBLIC", str(DEBUG)).strip().lower() in ("1", "true", "yes")
+SPECTACULAR_SETTINGS = {
+    "TITLE": "Project Budgeting API",
+    "DESCRIPTION": (
+        "Generated from the registered URL configuration, views and serializers. "
+        "Authorize with a JWT access token (Bearer) for the application APIs, or an X-API-Key "
+        "for the External APIs (AIRA HRMS, Helpdesk). The endpoint index is at /api/."
+    ),
+    "VERSION": "1.0.0",
+    "SERVE_INCLUDE_SCHEMA": False,
+    "SCHEMA_PATH_PREFIX": r"/api/",
+    # Separate request/response components, so read-only fields aren't shown as inputs.
+    "COMPONENT_SPLIT_REQUEST": True,
+    # Many APIViews build their JSON by hand; don't log a warning for each one at request time.
+    "DISABLE_ERRORS_AND_WARNINGS": True,
+    "APPEND_COMPONENTS": {
+        "securitySchemes": {
+            "ApiKeyAuth": {"type": "apiKey", "in": "header", "name": "X-API-Key"},
+        },
+    },
+    "SWAGGER_UI_SETTINGS": {
+        "docExpansion": "none",
+        "filter": True,
+        "tryItOutEnabled": False,
+        # Don't keep pasted tokens in the browser's localStorage.
+        "persistAuthorization": False,
     },
 }
 
@@ -289,7 +385,7 @@ SIMPLE_JWT = {
     'USER_ID_CLAIM': 'user_id',
 }
 
-FRONTEND_BASE_URL = os.environ.get("FRONTEND_BASE_URL", "https://project.nxsys.in").rstrip("/")
+FRONTEND_BASE_URL = (os.environ.get("FRONTEND_BASE_URL") or "https://project.nxsys.in").rstrip("/")
 
 # Public URL the Vendor Onboarding portal is reachable at - used only to build
 # the secure onboarding link sent in the invite/request-changes emails. Never
@@ -300,7 +396,7 @@ FRONTEND_BASE_URL = os.environ.get("FRONTEND_BASE_URL", "https://project.nxsys.i
 #   production: VENDOR_PORTAL_URL=https://vendor.yourcompany.com
 # Falls back to FRONTEND_BASE_URL (shared with other features' email links)
 # if not set, so this is a no-op change until VENDOR_PORTAL_URL is configured.
-VENDOR_PORTAL_URL = os.environ.get("VENDOR_PORTAL_URL", FRONTEND_BASE_URL).rstrip("/")
+VENDOR_PORTAL_URL = (os.environ.get("VENDOR_PORTAL_URL") or FRONTEND_BASE_URL).rstrip("/")
 
 # So a tunneled/production vendor-portal origin can call the public
 # vendor-onboarding API directly (see CORS_ALLOWED_ORIGINS above) without
@@ -312,14 +408,14 @@ if VENDOR_PORTAL_URL not in CORS_ALLOWED_ORIGINS:
 # welcome emails (accounts, hrms_integration). Same idea as VENDOR_PORTAL_URL
 # above, kept as its own env var. Set this in .env, e.g.:
 #   production: EMPLOYEE_PORTAL_URL=https://project.nxsys.in
-EMPLOYEE_PORTAL_URL = os.environ.get("EMPLOYEE_PORTAL_URL", FRONTEND_BASE_URL).rstrip("/")
+EMPLOYEE_PORTAL_URL = (os.environ.get("EMPLOYEE_PORTAL_URL") or FRONTEND_BASE_URL).rstrip("/")
 
 if EMPLOYEE_PORTAL_URL not in CORS_ALLOWED_ORIGINS:
     CORS_ALLOWED_ORIGINS.append(EMPLOYEE_PORTAL_URL)
 
 # Public URL the Freelancer Onboarding portal is reachable at - same idea as
 # VENDOR_PORTAL_URL/EMPLOYEE_PORTAL_URL above.
-FREELANCER_PORTAL_URL = os.environ.get("FREELANCER_PORTAL_URL", FRONTEND_BASE_URL).rstrip("/")
+FREELANCER_PORTAL_URL = (os.environ.get("FREELANCER_PORTAL_URL") or FRONTEND_BASE_URL).rstrip("/")
 
 # HRMS external employees API (read-only, active employees only). The key is
 # a secret issued by the HRMS team - set it in .env, never commit it. Sync is
@@ -344,6 +440,12 @@ HELPDESK_API_TIMEOUT_SECONDS = int(os.environ.get("HELPDESK_API_TIMEOUT_SECONDS"
 # GET /api/v1/project-assignments/.
 AIRA_WEBHOOK_URL = os.environ.get("AIRA_WEBHOOK_URL", "").strip()
 AIRA_PUSH_API_KEY = os.environ.get("AIRA_PUSH_API_KEY", "").strip()
+# Master switch for the push above. Set AIRA_PUSH_ENABLED=False when running against a fresh or
+# non-production database, so its (empty) project lists never overwrite what AIRA holds. Every
+# push path checks AIRA_WEBHOOK_URL, so clearing it here disables them all without editing keys.
+AIRA_PUSH_ENABLED = os.environ.get("AIRA_PUSH_ENABLED", "True").strip().lower() in ("1", "true", "yes")
+if not AIRA_PUSH_ENABLED:
+    AIRA_WEBHOOK_URL = ""
 # AIRA push log: every push attempt (employee, URL, outcome, AIRA's HTTP status and reply - never
 # the key) goes to the console and to logs/aira_push.log, so a push that didn't arrive can be traced.
 LOG_DIR = BASE_DIR / "logs"
@@ -380,6 +482,8 @@ LOGGING = {
     "loggers": {
         "hrms_integration.tasks": {"handlers": ["console", "aira_push_file"], "level": "INFO", "propagate": False},
         "Project.resource_import": {"handlers": ["console", "resource_import_file"], "level": "INFO", "propagate": False},
+        # Redis / channel-layer failures in the timer code (Project.utils.timer, Project.consumers, Project.views).
+        "Project": {"handlers": ["console"], "level": "WARNING", "propagate": False},
     },
 }
 # Automatic AIRA pulls (tab open / scheduled task) skip if one started within this many seconds.
@@ -402,6 +506,8 @@ COMPANY_WEBSITE = os.environ.get("COMPANY_WEBSITE", "www.sriainfotech.com")
 # Shown in the account-created email footer when set - blank hides the line,
 # same convention as COMPANY_LOGO_URL above.
 COMPANY_EMAIL = os.environ.get("COMPANY_EMAIL", "")
+# Short brand name used in email subjects / greetings, e.g. "Invitation to Complete Vendor Onboarding - Sria Infotech".
+COMPANY_SHORT_NAME = os.environ.get("COMPANY_SHORT_NAME") or "Sria Infotech"
 COMPANY_PHONE = os.environ.get("COMPANY_PHONE", "")
 # print("Cloud Name:", os.environ.get("CLOUDINARY_CLOUD_NAME"))
 # print("APiKey", os.environ.get("CLOUDINARY_API_KEY"))
@@ -443,9 +549,26 @@ EMAIL_BACKEND = os.environ.get(
     'django.core.mail.backends.console.EmailBackend' if DEBUG
     else 'django.core.mail.backends.smtp.EmailBackend'
 )
-EMAIL_HOST = 'smtp.gmail.com'
-EMAIL_PORT = 587
-EMAIL_USE_TLS = True
+# Django's SMTP backend (the value .env uses) is served by a drop-in subclass that signs in
+# with AUTH LOGIN, so a rejected Gmail App Password is reported as an authentication failure
+# instead of a misleading "connection unexpectedly closed" (see myproject/email_backend.py).
+if EMAIL_BACKEND == 'django.core.mail.backends.smtp.EmailBackend':
+    EMAIL_BACKEND = 'myproject.email_backend.SMTPEmailBackend'
+# Server and encryption from .env; the defaults are Gmail's: STARTTLS on 587, no implicit SSL.
+# (For implicit SSL use EMAIL_PORT=465, EMAIL_USE_TLS=False, EMAIL_USE_SSL=True.)
+def _env_flag(name, default):
+    value = os.environ.get(name, "").strip().lower()
+    return default if not value else value in ("1", "true", "yes", "on")
+
+
+EMAIL_HOST = os.environ.get("EMAIL_HOST", "").strip() or 'smtp.gmail.com'
+EMAIL_PORT = int(os.environ.get("EMAIL_PORT", "").strip() or 587)
+EMAIL_USE_TLS = _env_flag("EMAIL_USE_TLS", True)
+EMAIL_USE_SSL = _env_flag("EMAIL_USE_SSL", False)
+if EMAIL_USE_TLS and EMAIL_USE_SSL:
+    raise ImproperlyConfigured("Set only one of EMAIL_USE_TLS and EMAIL_USE_SSL in .env (Gmail: TLS on port 587).")
+# Sending happens inside the request in development (eager Celery): never hang it on a dead server.
+EMAIL_TIMEOUT = int(os.environ.get("EMAIL_TIMEOUT") or "20")
 # Set these in .env - never hard-code a real mailbox/App Password here, this
 # file is committed to a public repo.
 EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
@@ -453,7 +576,7 @@ EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
 # Gmail SMTP requires the From address to be the authenticated mailbox (or a
 # verified alias of it), so default to EMAIL_HOST_USER rather than a
 # different hard-coded address - which would also silently fail to send.
-DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", EMAIL_HOST_USER)
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL") or EMAIL_HOST_USER
 
 
 
@@ -473,6 +596,18 @@ CELERY_RESULT_SERIALIZER = 'json'
 # silently vanishing, since there's no worker log to check anymore.
 CELERY_TASK_ALWAYS_EAGER = DEBUG
 CELERY_TASK_EAGER_PROPAGATES = DEBUG
+
+# Overdue tasks (Project/overdue.py, run by Celery Beat - see myproject/celery.py - or by
+# `python manage.py check_overdue_tasks`). A task's due date and due time are read in this
+# time zone (the one people enter them in), not TIME_ZONE, which stays UTC.
+TASK_DEADLINE_TIME_ZONE = os.environ.get("TASK_DEADLINE_TIME_ZONE", "").strip() or TIME_ZONE
+# How many times a failed overdue email is retried on later runs before it stays 'failed'.
+TASK_OVERDUE_EMAIL_MAX_ATTEMPTS = int(os.environ.get("TASK_OVERDUE_EMAIL_MAX_ATTEMPTS", "").strip() or 3)
+# Follow-up reminders while an overdue task stays open: one more in-app notification and email
+# every TASK_OVERDUE_REMINDER_EVERY_HOURS hours after the last one, at most
+# TASK_OVERDUE_MAX_REMINDERS times per overdue event (0 = only the first overdue notice).
+TASK_OVERDUE_REMINDER_EVERY_HOURS = float(os.environ.get("TASK_OVERDUE_REMINDER_EVERY_HOURS", "").strip() or 24)
+TASK_OVERDUE_MAX_REMINDERS = int(os.environ.get("TASK_OVERDUE_MAX_REMINDERS", "").strip() or 3)
 
 APPEND_SLASH=False 
 PHONENUMBER_DEFAULT_REGION = "IN"

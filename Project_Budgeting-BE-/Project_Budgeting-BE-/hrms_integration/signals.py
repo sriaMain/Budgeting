@@ -12,7 +12,7 @@ from django.dispatch import receiver
 from Project.models import Milestone, Project, ResourceAssignment
 
 # What GET /api/v1/project-assignments/ shows from a project / milestone.
-PROJECT_FIELDS = ('project_name', 'start_date', 'end_date', 'status')
+PROJECT_FIELDS = ('project_name', 'project_code', 'start_date', 'end_date', 'status')
 MILESTONE_FIELDS = ('name', 'is_active')
 
 

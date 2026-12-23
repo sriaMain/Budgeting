@@ -97,6 +97,8 @@ export const OrgDashboard: React.FC = () => {
   const [queue, setQueue] = useState<VendorOnboardingDetail[]>([]);
   const [admin, setAdmin] = useState<AdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
+  // Sections the API refused with 403 (the user's role doesn't include them).
+  const [deniedSections, setDeniedSections] = useState<{ label: string; message: string }[]>([]);
 
   const [activeItem, setActiveItem] = useState<VendorOnboardingDetail | null>(null);
   const [activeHistory, setActiveHistory] = useState<VendorApprovalHistoryEvent[]>([]);
@@ -132,6 +134,19 @@ export const OrgDashboard: React.FC = () => {
       if (weeklyRes.status === 'fulfilled') setWeekly(weeklyRes.value);
       if (queueRes.status === 'fulfilled') setQueue(queueRes.value);
       if (adminRes.status === 'fulfilled') setAdmin(adminRes.value);
+      setDeniedSections(
+        ([
+          ['Organisation overview', overviewRes],
+          ['Team timesheet summary', weeklyRes],
+          ['Admin overview', adminRes],
+        ] as const).flatMap(([label, res]) => {
+          if (res.status !== 'rejected') return [];
+          const response = (res.reason as { response?: { status?: number; data?: { error?: string } } })?.response;
+          return response?.status === 403
+            ? [{ label, message: response.data?.error || 'You do not have permission to view this data.' }]
+            : [];
+        }),
+      );
       setLoading(false);
     }
 
@@ -163,7 +178,13 @@ export const OrgDashboard: React.FC = () => {
 
   const handleApprove = async (comments: string) => {
     if (!activeItem) return;
-    await approveVendor(activeItem.id, comments);
+    try {
+      await approveVendor(activeItem.id, comments);
+    } catch (err) {
+      const data = (err as { response?: { data?: { error?: string; missing?: string[] } } })?.response?.data;
+      toast.error([data?.error || 'Could not approve the vendor.', ...(data?.missing ?? []).slice(0, 3)].join(' '));
+      throw err;
+    }
     toast.success('Vendor approved');
     setQueue((q) => q.filter((v) => v.id !== activeItem.id));
   };
@@ -185,6 +206,16 @@ export const OrgDashboard: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {deniedSections.length > 0 && (
+        <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+          <p className="font-semibold">Some dashboard sections are hidden for your role</p>
+          <ul className="mt-1 list-disc pl-5">
+            {deniedSections.map((d) => (
+              <li key={d.label}>{d.label}: {d.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {/* Compact dashboard header (Section 5) */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>

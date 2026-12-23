@@ -1,10 +1,11 @@
 import React from 'react';
 import { InputField } from '../../../components/InputField';
+import { Dropdown, type DropdownOption } from '../../../components/Dropdown';
 import { CountrySelect } from '../../../components/onboarding/CountrySelect';
 import { FieldShell } from '../../../components/onboarding/FieldShell';
 import { PhoneInput } from '../../../components/onboarding/PhoneInput';
 import { FormSection } from '../../../components/onboarding/OnboardingWizard';
-import { INPUT_CLASS, INPUT_ERROR_CLASS } from '../../../components/onboarding/fieldStyles';
+import { INPUT_CLASS } from '../../../components/onboarding/fieldStyles';
 import { INDIVIDUAL_VENDOR_TYPES } from '../../../schemas/vendorOnboarding.schemas';
 import { choiceLabel, vendorFieldId } from '../vendorOnboardingForm';
 import type { VendorWizard } from '../components/useVendorWizard';
@@ -18,10 +19,20 @@ export const BasicInfoStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
   const b = values.basic;
   const individual = INDIVIDUAL_VENDOR_TYPES.includes(b.vendor_type);
   const vendorTypes = choices?.vendor_types ?? [];
-  const typeGroups = [
-    { label: 'Individual', options: vendorTypes.filter((t) => INDIVIDUAL_VENDOR_TYPES.includes(t.value)) },
-    { label: 'Business', options: vendorTypes.filter((t) => !INDIVIDUAL_VENDOR_TYPES.includes(t.value)) },
-  ];
+  // The server lists only selectable types ("Individual / Freelancer" is retired - freelancers
+  // have their own module). A vendor that already has the retired type keeps showing it.
+  const typeOptions: DropdownOption[] = vendorTypes.map((t) => ({
+    value: t.value, label: t.label, description: INDIVIDUAL_VENDOR_TYPES.includes(t.value) ? 'Individual' : 'Business',
+  }));
+  // A retired type on an existing vendor stays visible (shown, not selectable for anyone else).
+  if (b.vendor_type && !typeOptions.some((o) => o.value === b.vendor_type)) {
+    typeOptions.push({
+      value: b.vendor_type,
+      label: b.vendor_type === 'freelancer' ? 'Individual / Freelancer' : b.vendor_type,
+      description: 'no longer offered',
+      disabled: true,
+    });
+  }
   const showNameParts = individual || !!b.middle_name || !!b.last_name;
   const field = (key: keyof typeof b) => ({
     id: vendorFieldId(`basic.${key}`),
@@ -38,20 +49,17 @@ export const BasicInfoStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
           <FieldShell label="Vendor type" htmlFor={vendorFieldId('basic.vendor_type')} error={errors['basic.vendor_type']}
             hint={internal ? 'Individuals give a personal tax ID and government ID; businesses their registration documents.' : undefined}>
             {internal ? (
-              <select
+              // Shared Dropdown: opens below the field, above it only when there's no room,
+              // floating over the drawer.
+              <Dropdown
                 id={vendorFieldId('basic.vendor_type')}
+                options={typeOptions}
                 value={b.vendor_type}
-                onChange={(e) => patch('basic', { vendor_type: e.target.value })}
-                aria-invalid={!!errors['basic.vendor_type']}
-                className={`${INPUT_CLASS} ${errors['basic.vendor_type'] ? INPUT_ERROR_CLASS : ''}`}
-              >
-                <option value="">Select vendor type</option>
-                {typeGroups.map((g) => g.options.length > 0 && (
-                  <optgroup key={g.label} label={g.label}>
-                    {g.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                  </optgroup>
-                ))}
-              </select>
+                onChange={(v) => patch('basic', { vendor_type: v })}
+                placeholder="Select vendor type"
+                invalid={!!errors['basic.vendor_type']}
+                disabled={!editable}
+              />
             ) : (
               <p className="py-2.5 text-sm text-gray-900 dark:text-gray-100">
                 {choiceLabel(vendorTypes, b.vendor_type) || '—'}
@@ -81,7 +89,7 @@ export const BasicInfoStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
         <InputField label="Service category" placeholder="e.g. QA & test engineering" {...field('service_category')} />
       </FormSection>
 
-      <FormSection title="Primary contact">
+      <FormSection title="Contact information" description="Who your team talks to at the vendor.">
         <div className={GRID}>
           <InputField label="Contact person" autoComplete="name" {...field('contact_person_name')} />
           <InputField label="Designation" {...field('contact_person_designation')} />

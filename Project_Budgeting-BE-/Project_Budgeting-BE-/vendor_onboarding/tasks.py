@@ -6,19 +6,21 @@ from django.core.mail import EmailMultiAlternatives
 from django.template.loader import render_to_string
 from django.utils.html import strip_tags
 
+from myproject.email_backend import describe_email_error
+
 from .services import build_onboarding_url, build_admin_review_url
 
 logger = logging.getLogger(__name__)
 
 # (label, background, text color) per status - keep in sync with the status
-# badges used across the admin UI. No "rejected" entry exists on purpose -
-# there is no reject workflow.
+# badges used across the admin UI.
 STATUS_BADGES = {
+    "rejected": ("REJECTED", "#fee2e2", "#b91c1c"),
     "submitted": ("SUBMITTED", "#dbeafe", "#1d4ed8"),
     "action_required": ("ACTION REQUIRED", "#fef3c7", "#b45309"),
     "resubmitted": ("RESUBMITTED", "#e0e7ff", "#4338ca"),
     "approval_in_progress": ("APPROVAL IN PROGRESS", "#ffedd5", "#c2410c"),
-    "approved": ("APPROVED", "#dcfce7", "#15803d"),
+    "approved": ("COMPLETED", "#dcfce7", "#15803d"),
 }
 
 
@@ -32,6 +34,7 @@ def _base_context(vendor):
     includes the raw access token - only the fully-built portal URL."""
     return {
         "company_name": settings.COMPANY_NAME,
+        "company_short_name": settings.COMPANY_SHORT_NAME,
         "company_logo": settings.COMPANY_LOGO_URL,
         "vendor_name": vendor.name,
         "vendor_contact_name": vendor.contact_person_name or vendor.name,
@@ -58,7 +61,10 @@ def _level_recipients(level):
             .exclude(email="")
             .values_list("email", flat=True)
         )
-    return []
+    # No approver assigned on the level: everyone who may approve (see services).
+    from .services import default_approver_accounts
+
+    return [a.email for a in default_approver_accounts() if a.email]
 
 
 def _vendor_recipients(vendor):
@@ -108,18 +114,37 @@ def _send(template, subject, recipients, context, actor_id=None):
         to=recipients,
     )
     email.attach_alternative(html_message, "text/html")
+    provider = _provider_label()
     try:
-        # Not fail_silently: we want the exception so it's logged below - the
+        # Not fail_silently: we want the exception so it's recorded below - the
         # Vendor row and its data are untouched either way, and the admin can
         # always use "Resend Invitation" once the underlying issue is fixed.
-        email.send(fail_silently=False)
+        sent = email.send(fail_silently=False)
     except Exception as exc:
-        logger.exception(
-            "Vendor onboarding email '%s' failed to send to %s", template, recipients
+        code, message = describe_email_error(exc)
+        # Safe fields only: never the password, API keys or the invitation link/token.
+        logger.error(
+            "Vendor onboarding email failed: vendor_id=%s template=%s recipients=%s provider=%s error=%s: %s",
+            context.get("vendor_id"), template, recipients, provider, code, message,
         )
-        _log_email(context, template, subject, recipients, "failed", error=type(exc).__name__, actor_id=actor_id)
+        _log_email(context, template, subject, recipients, "failed", error=f"{code}: {message}", actor_id=actor_id)
         return
+    if not sent:
+        # The backend accepted nothing without raising - don't report it as sent.
+        logger.error("Vendor onboarding email not accepted: vendor_id=%s template=%s provider=%s",
+                     context.get("vendor_id"), template, provider)
+        _log_email(context, template, subject, recipients, "failed", error="send_failed: The email was not accepted for delivery", actor_id=actor_id)
+        return
+    logger.info("Vendor onboarding email sent: vendor_id=%s template=%s recipients=%s provider=%s",
+                context.get("vendor_id"), template, recipients, provider)
     _log_email(context, template, subject, recipients, "sent", actor_id=actor_id)
+
+
+def _provider_label():
+    backend = settings.EMAIL_BACKEND.rsplit(".", 1)[-1]
+    if "smtp" in settings.EMAIL_BACKEND.lower():
+        return f"smtp:{settings.EMAIL_HOST}:{settings.EMAIL_PORT}"
+    return backend
 
 
 @shared_task
@@ -131,14 +156,55 @@ def send_vendor_invited_notification(vendor_id, raw_token, actor_id=None):
     context = {
         **_base_context(vendor),
         "secure_vendor_url": build_onboarding_url(raw_token),
+        "invitation_message": vendor.invitation_message,
+        "link_expires_on": _format_dt(
+            vendor.access_tokens.filter(token=raw_token).values_list("expires_at", flat=True).first()
+        ),
     }
+    # TO: the vendor's own address (Vendor.email, as entered on the Invite Vendor form) - only.
     _send(
         "vendor_invited.html",
-        f"Vendor Onboarding Request – {vendor.name}",
+        f"Invitation to Complete Vendor Onboarding – {settings.COMPANY_SHORT_NAME}",
         _vendor_recipients(vendor),
         context,
         actor_id=actor_id,
     )
+    # Then tell the admin who sent it how that went (after the attempt, so it reports the result).
+    if actor_id:
+        try:
+            send_vendor_invite_admin_notice(vendor_id, actor_id)
+        except Exception:
+            logger.exception("Vendor invitation admin notice failed: vendor_id=%s", vendor_id)
+
+
+@shared_task
+def send_vendor_invite_admin_notice(vendor_id, actor_id):
+    """Email 2 of an invitation: tells the admin who sent it whether the vendor's invitation email
+    went out (and why not, if it didn't). Separate from the vendor's email - the admin is never a
+    recipient of the invitation itself, and this copy leaves out the vendor's personal link."""
+    from django.contrib.auth import get_user_model
+    from accounts.models import Vendor
+    from .serializers import email_error_message
+    from .services import build_admin_review_url
+
+    vendor = Vendor.objects.filter(pk=vendor_id).first()
+    admin = get_user_model().objects.filter(pk=actor_id).first() if actor_id else None
+    if not vendor or not admin or not admin.email:
+        return
+    if vendor.email and admin.email.strip().lower() == vendor.email.strip().lower():
+        return  # inviting yourself: the invitation itself is the copy
+    last = vendor.email_logs.filter(template="vendor_invited.html", recipient=vendor.email).first()
+    invite_sent = bool(last and last.status == "sent")
+    context = {
+        **_base_context(vendor),
+        "admin_name": (admin.get_full_name() or "").strip() or admin.username,
+        "invite_sent": invite_sent,
+        "send_error": email_error_message(last.error) if last and not invite_sent else "",
+        "admin_review_url": build_admin_review_url(vendor),
+    }
+    subject = (f"Vendor Invitation Sent – {vendor.name}" if invite_sent
+               else f"Vendor Invitation Not Delivered – {vendor.name}")
+    _send("vendor_invite_admin_notice.html", subject, [admin.email], context)
 
 
 @shared_task
@@ -160,6 +226,30 @@ def send_vendor_submitted_notification(vendor_id):
         "vendor_submitted_for_approval.html",
         f"Vendor Onboarding Submitted – {vendor.vendor_reference_no} | {vendor.name}",
         _level_recipients(level),
+        context,
+    )
+
+
+@shared_task
+def send_vendor_onboarding_completed_notification(vendor_id):
+    """Email to the admin once the vendor submits - submission completes onboarding (no approval)."""
+    from accounts.models import Vendor
+    from .services import onboarding_completed_recipient_accounts
+
+    vendor = Vendor.objects.filter(pk=vendor_id).select_related("created_by").first()
+    if not vendor:
+        return
+    context = {
+        **_base_context(vendor),
+        **_badge("approved"),
+        "extra_label": "Completed On",
+        "extra_value": _format_dt(vendor.submitted_at),
+        "admin_review_url": build_admin_review_url(vendor),
+    }
+    _send(
+        "vendor_onboarding_completed.html",
+        f"Vendor Onboarding Completed – {vendor.name}",
+        [a.email for a in onboarding_completed_recipient_accounts(vendor)],
         context,
     )
 
@@ -208,7 +298,9 @@ def send_vendor_approval_in_progress_notification(vendor_id):
 
 
 @shared_task
-def send_vendor_approved_notification(vendor_id):
+def send_vendor_approved_notification(vendor_id, vendor_only=False):
+    """The approval email: to the vendor and the admin who raised the request, or (a resend
+    from the vendor's page, vendor_only=True) to the vendor alone."""
     from accounts.models import Vendor
     vendor = Vendor.objects.filter(pk=vendor_id).first()
     if not vendor:
@@ -219,12 +311,36 @@ def send_vendor_approved_notification(vendor_id):
         "extra_label": "Approved On",
         "extra_value": _format_dt(vendor.approved_at),
     }
+    recipients = _vendor_recipients(vendor) + ([] if vendor_only else [
+        r for r in _admin_recipients(vendor) if r not in _vendor_recipients(vendor)
+    ])
+    _send(
+        "vendor_fully_approved.html",
+        f"Your Vendor Registration Has Been Approved – {settings.COMPANY_SHORT_NAME}",
+        recipients,
+        context,
+    )
+
+
+@shared_task
+def send_vendor_rejected_notification(vendor_id):
+    from accounts.models import Vendor
+    vendor = Vendor.objects.filter(pk=vendor_id).first()
+    if not vendor:
+        return
+    context = {
+        **_base_context(vendor),
+        **_badge("rejected"),
+        "extra_label": "Reviewed On",
+        "extra_value": _format_dt(vendor.rejected_at),
+        "rejection_reason": vendor.rejection_reason,
+    }
     recipients = _vendor_recipients(vendor) + [
         r for r in _admin_recipients(vendor) if r not in _vendor_recipients(vendor)
     ]
     _send(
-        "vendor_fully_approved.html",
-        f"Vendor Onboarding Approved – {vendor.vendor_reference_no} | {vendor.name}",
+        "vendor_rejected.html",
+        f"Update on Your Vendor Registration – {settings.COMPANY_SHORT_NAME}",
         recipients,
         context,
     )

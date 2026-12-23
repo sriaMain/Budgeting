@@ -4,7 +4,7 @@ import { CheckCircle2, Clock } from 'lucide-react';
 import { StatusBadge } from '../../../components/StatusBadge';
 import { ReviewSection } from '../../../components/onboarding/OnboardingWizard';
 import { ActionRequiredBanner } from './ActionRequiredBanner';
-import { useVendorWizard, type VendorWizard } from '../components/useVendorWizard';
+import { PORTAL_SUBMITTED_MESSAGE, useVendorWizard, type VendorWizard } from '../components/useVendorWizard';
 import { VendorWizardBody, VendorWizardFooter } from '../components/VendorWizardView';
 import { buildReviewSections } from '../vendorOnboardingForm';
 import { latestByCategory } from '../../../utils/documentStatus';
@@ -54,6 +54,8 @@ const VendorPortalPage: React.FC = () => {
   );
 };
 
+const PENDING_STATUSES = ['submitted', 'resubmitted', 'approval_in_progress'];
+
 const PortalHeader: React.FC<{ detail: VendorPublicDetail }> = ({ detail }) => {
   const percent = detail.onboarding?.percent ?? detail.progress_percentage;
   return (
@@ -62,9 +64,14 @@ const PortalHeader: React.FC<{ detail: VendorPublicDetail }> = ({ detail }) => {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="min-w-0">
           <h1 className="text-xl sm:text-2xl font-bold text-gray-900 break-words dark:text-white">{detail.name || 'Your company'}</h1>
+          {(detail.contact_person_name || detail.email) && (
+            <p className="text-sm text-gray-700 mt-0.5 break-words dark:text-gray-300">
+              Invited: {[detail.contact_person_name, detail.email].filter(Boolean).join(' · ')}
+            </p>
+          )}
           <p className="text-sm text-gray-500 mt-0.5 dark:text-gray-400">Reference: {detail.vendor_reference_no}</p>
         </div>
-        <StatusBadge status={detail.status} label={detail.status_display} />
+        <StatusBadge status={detail.status} label={PENDING_STATUSES.includes(detail.status) ? 'Pending Approval' : detail.status_display} />
       </div>
       <div className="mt-4">
         <div className="flex items-center justify-between mb-1 text-xs">
@@ -79,7 +86,7 @@ const PortalHeader: React.FC<{ detail: VendorPublicDetail }> = ({ detail }) => {
   );
 };
 
-/** Submitted / approved - a read-only summary of what was provided. */
+/** Submitted / completed - a read-only summary of what was provided. */
 const LockedSummary: React.FC<{ wiz: VendorWizard; detail: VendorPublicDetail }> = ({ wiz, detail }) => {
   const approved = detail.status === 'approved';
   const sections = buildReviewSections(wiz.values, {
@@ -95,12 +102,15 @@ const LockedSummary: React.FC<{ wiz: VendorWizard; detail: VendorPublicDetail }>
         {approved
           ? <CheckCircle2 className="w-10 h-10 text-green-500 mx-auto mb-3" />
           : <Clock className="w-10 h-10 text-blue-500 mx-auto mb-3" />}
-        <h2 className="text-lg font-bold text-gray-900 mb-1 dark:text-white">{approved ? "You're approved!" : 'Your information is under review'}</h2>
+        <h2 className="text-lg font-bold text-gray-900 mb-1 dark:text-white">{approved ? 'Onboarding completed' : 'Registration submitted'}</h2>
         <p className="text-sm text-gray-600 dark:text-gray-300">
           {approved
-            ? 'Your vendor onboarding has been fully approved. Thank you for completing the process.'
-            : `Thank you for completing your vendor onboarding. Our team is reviewing your submission (${detail.current_stage}) and will contact you if anything else is needed.`}
+            ? PORTAL_SUBMITTED_MESSAGE
+            : 'Your vendor onboarding form has been submitted.'}
         </p>
+        {!approved && (
+          <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">You'll receive an email once a decision is made. The details below can no longer be edited.</p>
+        )}
       </div>
       {sections.map((s) => <ReviewSection key={s.step} title={s.title} rows={s.rows} />)}
       <ReviewSection

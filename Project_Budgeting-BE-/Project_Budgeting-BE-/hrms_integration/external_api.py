@@ -48,6 +48,7 @@ def assignment_row(a):
     return {
         "assignment_id": a.id,
         "project_id": a.project.project_no,
+        "project_code": a.project.project_code,
         "project_name": a.project.project_name,
         "project_status": a.project.status,
         "project_status_display": a.project.get_status_display(),
@@ -58,6 +59,9 @@ def assignment_row(a):
         "assignment_status": a.status,
         "assignment_status_display": a.get_status_display(),
         "milestone_name": a.milestone.name if a.milestone_id else None,
+        # Field names confirmed by AIRA: project_code (above), role (text, <=100), allocation_percent (0-100).
+        "role": a.role or None,
+        "allocation_percent": a.allocation_percent,
         "updated_at": a.updated_at,
     }
 

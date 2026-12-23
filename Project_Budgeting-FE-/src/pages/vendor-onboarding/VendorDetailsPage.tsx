@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Edit2, Eye, Send } from 'lucide-react';
+import { Edit2, Eye, RefreshCw, Send } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Layout } from '../../components/Layout';
 import { ApprovalTimeline } from '../../components/ApprovalTimeline';
@@ -16,11 +16,13 @@ import * as api from '../../services/vendorOnboarding';
 import { vendorDocumentSlots } from '../../schemas/vendorOnboarding.schemas';
 import { VendorStatusHeader } from './components/VendorStatusHeader';
 import { formatAmount, fyLabel } from './components/vendorDisplay';
+import { showDecisionEmailToast } from './components/emailToast';
+import { formatDateTime } from '../../utils/date';
 import { EDITABLE_VENDOR_STATUSES, UNDER_REVIEW_VENDOR_STATUSES } from './components/vendorSteps';
 import { buildReviewSections, choiceLabel, recordToFormValues } from './vendorOnboardingForm';
 import type {
   VendorOnboardingDetail, VendorApprovalHistoryEvent, VendorOnboardingChoices,
-  VendorSubmissionVersion, RequestChangesPayload,
+  VendorSubmissionVersion, RequestChangesPayload, VendorEmailHistoryEntry,
 } from '../../types/vendorOnboarding.types';
 
 const SECTION_TABS = [
@@ -31,7 +33,14 @@ const SECTION_TABS = [
   { key: 'commercial', label: 'Commercial' },
   { key: 'documents', label: 'KYC Documents' },
   { key: 'approval_history', label: 'Approval History' },
+  { key: 'email_history', label: 'Email History' },
 ];
+
+/** Error text from an API error response, if it has one. */
+const apiErrorText = (err: unknown, fallback: string) => {
+  const data = (err as { response?: { data?: { error?: string; message?: string } } })?.response?.data;
+  return data?.message || data?.error || fallback;
+};
 
 interface VendorDetailsContentProps {
   vendorId: number;
@@ -56,6 +65,18 @@ export function VendorDetailsContent({ vendorId, onBack, onEdit, backLabel = 'Ve
   const [revealed, setRevealed] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState('basic');
   const [reloadKey, setReloadKey] = useState(0);
+  const [emailHistory, setEmailHistory] = useState<VendorEmailHistoryEntry[] | null>(null);
+  const [resendingApproval, setResendingApproval] = useState(false);
+
+  // Email history loads when its tab is opened (and again after an action reloads the vendor).
+  useEffect(() => {
+    if (activeTab !== 'email_history') return;
+    let cancelled = false;
+    api.getEmailHistory(vendorId)
+      .then((rows) => { if (!cancelled) setEmailHistory(rows); })
+      .catch(() => { if (!cancelled) setEmailHistory([]); });
+    return () => { cancelled = true; };
+  }, [activeTab, vendorId, reloadKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -96,14 +117,34 @@ export function VendorDetailsContent({ vendorId, onBack, onEdit, backLabel = 'Ve
   }
 
   const handleApprove = async (comments: string) => {
-    await api.approveVendor(vendorId, comments);
-    toast.success('Vendor approved');
+    try {
+      const result = await api.approveVendor(vendorId, comments);
+      if (result.status === 'approved') {
+        showDecisionEmailToast(result.notification_email, 'Vendor approved successfully.', 'approval notification');
+      } else {
+        toast.success('Approval recorded - moved to the next approval level');
+      }
+    } catch (err) {
+      toast.error(apiErrorText(err, 'Could not approve the vendor.'), { duration: 7000 });
+    }
     setReloadKey((k) => k + 1);
   };
   const handleRequestChanges = async (payload: RequestChangesPayload) => {
-    await api.requestVendorChanges(vendorId, payload);
-    toast.success('Request sent to the vendor');
+    const result = await api.requestVendorChanges(vendorId, payload);
+    showDecisionEmailToast(result.notification_email, 'Additional information requested.', 'request');
     setReloadKey((k) => k + 1);
+  };
+  const resendApprovalEmail = async () => {
+    setResendingApproval(true);
+    try {
+      const result = await api.resendApprovalEmail(vendorId);
+      toast.success(result.message);
+    } catch (err) {
+      toast.error(apiErrorText(err, 'The approval email could not be sent. Please retry sending the email.'), { duration: 9000 });
+    } finally {
+      setResendingApproval(false);
+      setReloadKey((k) => k + 1);
+    }
   };
   const reveal = async () => {
     try {
@@ -181,6 +222,10 @@ export function VendorDetailsContent({ vendorId, onBack, onEdit, backLabel = 'Ve
               onApprove={handleApprove}
               onRequestChanges={handleRequestChanges}
               sectionOptions={choices?.change_request_sections || []}
+              confirmApprove={{
+                title: 'Approve this vendor?',
+                message: <>Approve <strong>{vendor.name}</strong>? Their status changes to Approved, the approval is recorded under your name, and the vendor is emailed that their registration is approved.</>,
+              }}
             />
           )}
         </div>
@@ -203,6 +248,36 @@ export function VendorDetailsContent({ vendorId, onBack, onEdit, backLabel = 'Ve
           <Send className="w-4 h-4 text-green-700 dark:text-green-400" />
           <p className="text-sm font-semibold text-green-800 dark:text-green-300">This vendor has been fully approved and is now an active vendor.</p>
         </div>
+      )}
+
+      {/* The approval email's real outcome - and a retry when it didn't go out. */}
+      {vendor.status === 'approved' && vendor.approval_email && vendor.approval_email.status !== 'sent' && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-500/30 dark:bg-amber-500/10">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-amber-900 dark:text-amber-300">
+              {vendor.approval_email.status === 'failed'
+                ? 'The approval notification email could not be sent.'
+                : 'The approval notification email has not been sent.'}
+            </p>
+            {vendor.approval_email.error && (
+              <p className="mt-0.5 text-sm text-amber-800 dark:text-amber-200">{vendor.approval_email.error}</p>
+            )}
+          </div>
+          {vendor.permissions?.approve && vendor.email && (
+            <button
+              type="button"
+              onClick={() => void resendApprovalEmail()}
+              disabled={resendingApproval}
+              className="inline-flex items-center gap-2 rounded-lg border border-amber-600 px-4 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-60 dark:text-amber-300 dark:hover:bg-amber-500/10"
+            >
+              <RefreshCw className={`h-4 w-4 ${resendingApproval ? 'animate-spin' : ''}`} aria-hidden="true" />
+              {resendingApproval ? 'Sending…' : 'Resend Approval Email'}
+            </button>
+          )}
+        </div>
+      )}
+      {vendor.status === 'approved' && vendor.approval_email?.status === 'sent' && vendor.approval_email.sent_at && (
+        <p className="text-xs text-gray-500 dark:text-gray-400">Approval email sent to the vendor on {formatDateTime(vendor.approval_email.sent_at)}.</p>
       )}
 
       <Tabs tabs={SECTION_TABS} active={activeTab} onChange={setActiveTab} />
@@ -264,6 +339,48 @@ export function VendorDetailsContent({ vendorId, onBack, onEdit, backLabel = 'Ve
             readOnly
             showSummary
           />
+        </div>
+      )}
+
+      {activeTab === 'email_history' && (
+        <div className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm sm:p-6 dark:border-gray-800 dark:bg-gray-900">
+          <h3 className="mb-4 text-sm font-bold text-gray-900 dark:text-white">Emails sent for this vendor</h3>
+          {emailHistory === null ? (
+            <p className="text-sm text-gray-500 dark:text-gray-400">Loading…</p>
+          ) : emailHistory.length === 0 ? (
+            <p className="text-sm text-gray-500 dark:text-gray-400">No emails have been sent for this vendor yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] text-left text-sm">
+                <thead className="border-b border-gray-200 text-xs uppercase tracking-wide text-gray-500 dark:border-gray-800 dark:text-gray-400">
+                  <tr>
+                    <th scope="col" className="py-2 pr-4 font-semibold">Email</th>
+                    <th scope="col" className="py-2 pr-4 font-semibold">To</th>
+                    <th scope="col" className="py-2 pr-4 font-semibold">When</th>
+                    <th scope="col" className="py-2 font-semibold">Result</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {emailHistory.map((row) => (
+                    <tr key={row.id} className="border-b border-gray-100 align-top last:border-0 dark:border-gray-800">
+                      <td className="py-2.5 pr-4">
+                        <p className="font-medium text-gray-900 dark:text-gray-100">{row.email_type}</p>
+                        <p className="text-xs text-gray-500 dark:text-gray-400">{row.subject}</p>
+                      </td>
+                      <td className="py-2.5 pr-4 text-gray-700 dark:text-gray-300">{row.recipient}</td>
+                      <td className="whitespace-nowrap py-2.5 pr-4 text-gray-700 dark:text-gray-300">{formatDateTime(row.created_at)}</td>
+                      <td className="py-2.5">
+                        <span className={`inline-flex rounded-full px-2 py-0.5 text-xs font-semibold ${row.status === 'sent' ? 'bg-green-100 text-green-800 dark:bg-green-500/15 dark:text-green-300' : 'bg-red-100 text-red-800 dark:bg-red-500/15 dark:text-red-300'}`}>
+                          {row.status === 'sent' ? 'Sent' : 'Failed'}
+                        </span>
+                        {row.error && <p className="mt-1 max-w-xs text-xs text-red-700 dark:text-red-300">{row.error}</p>}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 

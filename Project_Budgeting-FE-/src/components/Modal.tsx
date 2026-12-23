@@ -5,13 +5,15 @@ interface ModalProps {
   isOpen: boolean;
   onClose: () => void;
   title: string;
-  size?: 'md' | 'lg' | 'xl';
+  size?: 'md' | 'lg-narrow' | 'lg' | 'xl';
   children: React.ReactNode;
   footer?: React.ReactNode;
 }
 
 const sizeClasses: Record<NonNullable<ModalProps['size']>, string> = {
   md: 'max-w-lg',
+  // ~12% narrower than lg (592px vs 672px) - the short invite forms on the Contacts page.
+  'lg-narrow': 'max-w-[37rem]',
   lg: 'max-w-2xl',
   xl: 'max-w-4xl',
 };

@@ -153,7 +153,9 @@ class Product_Services(models.Model):
     ]
     PROCUREMENT_TYPE_CHOICES = [
         ('subcontract', 'Subcontracted development'),
-        ('freelancer', 'Freelancer / contractor'),
+        # 'freelancer' ("Freelancer / contractor") was retired; existing rows that still hold it
+        # are shown and re-saved as 'contractor' by the catalog form.
+        ('contractor', 'Contractor'),
         ('software_license', 'Software licence / subscription'),
         ('cloud', 'Cloud / hosting'),
         ('hardware', 'Hardware'),
@@ -164,6 +166,16 @@ class Product_Services(models.Model):
         ('freelancer', 'Freelancers'),
         ('vendor', 'Vendor / partner'),
         ('mixed', 'Mixed team'),
+    ]
+    PAYMENT_TYPE_CHOICES = [
+        ('one_time', 'One-Time Payment'),
+        ('advance', 'Advance Payment'),
+        ('milestone', 'Milestone-Based Payment'),
+        ('installment', 'Installment Payment'),
+        ('monthly', 'Monthly Payment'),
+        ('quarterly', 'Quarterly Payment'),
+        ('half_yearly', 'Half-Yearly Payment'),
+        ('annual', 'Annual Payment'),
     ]
     INVOICING_POLICY_CHOICES = [
         ('ordered', 'Ordered quantities'),
@@ -181,7 +193,8 @@ class Product_Services(models.Model):
     internal_notes = models.TextField(blank=True, default='', db_default='')
     # One-line summary for catalog cards; the full sales text is `description`.
     short_description = models.CharField(max_length=255, blank=True, default='', db_default='')
-    # Services only: how the work is sold and billed (drives which settings the form shows).
+    # Legacy: the Service Delivery Type picker was removed from the service form; the column is
+    # kept (read-only in the API) so historical values aren't lost.
     service_delivery_type = models.CharField(
         max_length=20, choices=SERVICE_DELIVERY_CHOICES, blank=True, default='', db_default='')
 
@@ -202,6 +215,9 @@ class Product_Services(models.Model):
         max_digits=5, decimal_places=2, default=Decimal('0.00'), db_default=Decimal('0.00'),
         validators=[MinValueValidator(Decimal('0')), MaxValueValidator(Decimal('100'))])
     payment_terms_days = models.PositiveSmallIntegerField(null=True, blank=True, help_text="e.g. 30 = Net 30")
+    # How the customer pays for a service (Sales tab of the Create / Edit Service form).
+    payment_type = models.CharField(
+        max_length=20, choices=PAYMENT_TYPE_CHOICES, blank=True, default='', db_default='')
     default_engagement_type = models.CharField(
         max_length=20, choices=ENGAGEMENT_TYPE_CHOICES, blank=True, default='', db_default='',
         help_text="Default project type when this service starts a project.")
@@ -273,11 +289,15 @@ class Quote(models.Model):
         ('Rejected', 'Rejected'),
         ('Closed', 'Closed'),
         ('Cancelled', 'Cancelled'),
+        # Saved but not yet submitted - outside the sales pipeline (see product_group/drafts.py).
+        ('Draft', 'Draft'),
     ]
     quote_no = models.AutoField(primary_key=True)
-    quote_name = models.CharField(max_length=100)
-    date_of_issue = models.DateField()
-    due_date = models.DateField()
+    # No length limit (was 100 characters).
+    # Blank / empty only while a quote is a Draft; submitting requires them (QuoteSerializer.validate).
+    quote_name = models.TextField(blank=True)
+    date_of_issue = models.DateField(null=True, blank=True)
+    due_date = models.DateField(null=True, blank=True)
     # New quotes are created Confirmed (QuoteSerializer.create enforces it);
     # the earlier stages remain only for historical quotes.
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='Confirmed')
@@ -370,9 +390,64 @@ class Quote(models.Model):
 
         self.to_be_invoiced_sum = self.total_amount - Decimal(invoiced)
 
+    # Statuses whose amounts never flow into a project (a Draft isn't submitted yet; Rejected /
+    # Cancelled quotes aren't active).
+    INACTIVE_FOR_PROJECT = ('Draft', 'Rejected', 'Cancelled')
+
+    @property
+    def pre_tax_amount(self):
+        """Sub Total less the quote discount, before tax - what a project's Contract Value holds
+        (see CreateProjectModal and Project.save())."""
+        return (self.sub_total or Decimal("0.00")) - (self.discount_amount or Decimal("0.00"))
+
     def save(self, *args, **kwargs):
-        super().save(*args, **kwargs)
-        self._sync_linked_project_budget()
+        from django.db import transaction
+        # Amounts as stored before this save, so the project sync can tell whether the project's
+        # Contract Value was still following this quote.
+        previous = None
+        if self.pk and not self._state.adding:
+            previous = Quote.objects.filter(pk=self.pk).values('sub_total', 'discount_amount').first()
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            self._sync_project_contract_value(previous)
+            self._sync_linked_project_budget()
+
+    def _sync_project_contract_value(self, previous):
+        """
+        Keep the Contract Value of the project created from this quote equal to the quote's
+        latest pre-tax amount (Project.save() only copies it once, at creation), and re-derive
+        Project Amount / Remaining Amount from the saved Project %, as the project form does.
+
+        Only when the Contract Value still matches the quote's previous amount: a value someone
+        changed by hand on the project is left alone. Follow-up quotes added from the project's
+        Finances tab (linked_project) feed the project budget instead (apply_quoted_amounts).
+        """
+        if previous is None or self.status in self.INACTIVE_FOR_PROJECT:
+            return
+        try:
+            project = self.project  # reverse of Project.created_from_quotation
+        except ObjectDoesNotExist:
+            return
+        new_value = self.pre_tax_amount.quantize(Decimal("0.01"))
+        current = project.contract_value
+        if current is None or current == new_value:
+            return
+        prev_sub = previous['sub_total'] or Decimal("0.00")
+        prev_disc = previous['discount_amount'] or Decimal("0.00")
+        if current not in (prev_sub - prev_disc, prev_sub):
+            return
+
+        from django.utils import timezone
+        changes = {'contract_value': new_value, 'modified_at': timezone.now()}
+        if project.project_percentage is not None and new_value > 0:
+            amount = (new_value * project.project_percentage / Decimal("100")).quantize(Decimal("0.01"))
+            changes['project_amount'] = amount
+            changes['remaining_amount'] = (new_value - amount).quantize(Decimal("0.01"))
+        # update(): Project.save() re-runs full_clean and the quote-copy defaults, neither of
+        # which this amount-only change needs.
+        type(project).objects.filter(pk=project.pk).update(**changes)
+        for field, value in changes.items():
+            setattr(project, field, value)
 
     def _sync_linked_project_budget(self):
         """

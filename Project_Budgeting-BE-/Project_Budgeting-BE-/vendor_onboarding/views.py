@@ -23,7 +23,7 @@ from accounts.models import Vendor
 from core import countries as country_rules
 from core.app_constants import CURRENCY_CHOICES
 from core.document_security import check_document_upload, effective_document_status, parse_expiry_date
-from core.notifications import notify
+from core.activity import notify_event
 from roles.permission import HasPermissionCode
 
 from .access import (
@@ -47,19 +47,21 @@ from .serializers import (
     VendorOnboardingProfileSerializer, VendorProcurementDetailSerializer, VendorPublicDetailSerializer,
     VendorPublicDocumentSerializer, VendorPublicIdentitySerializer, VendorPublicOnboardingProfileSerializer,
     VendorPublicProcurementDetailSerializer, VendorRaiseRequestSerializer, VendorReviewSerializer,
-    VendorSubmissionVersionSerializer,
+    VendorSubmissionVersionSerializer, VendorInviteSerializer, RejectVendorSerializer,
 )
+from .serializers import email_error_message
 from .services import (
-    submit_vendor_for_approval, apply_approval_action, apply_request_changes_action,
+    complete_vendor_onboarding, onboarding_completed_recipient_accounts, apply_approval_action, apply_request_changes_action,
     user_is_authorized_for_level, raise_vendor_request, generate_access_token,
     validate_public_token, ensure_draft_status, InvalidTokenError,
-    level_recipient_accounts,
+    level_recipient_accounts, apply_reject_action, reopen_rejected_vendor, default_approver_accounts,
+    VendorAlreadySubmitted,
 )
 from .tasks import (
-    send_vendor_invited_notification, send_vendor_submitted_notification,
+    send_vendor_invited_notification, send_vendor_onboarding_completed_notification,
     send_vendor_approval_advanced_notification, send_vendor_approved_notification,
-    send_vendor_request_changes_notification, send_vendor_resubmitted_notification,
-    send_vendor_approval_in_progress_notification, _badge,
+    send_vendor_request_changes_notification,
+    send_vendor_approval_in_progress_notification, send_vendor_rejected_notification, _badge,
 )
 from .throttling import VendorPortalThrottle, throttles_available
 
@@ -80,6 +82,40 @@ def _error(message, code="invalid", http_status=400, **extra):
     """Error body in the shape every client reads: `error` (the message, like the global DRF
     exception handler), `detail` / `message` for older callers, and a machine-readable `code`."""
     return Response({"error": message, "detail": message, "message": message, "code": code, **extra}, status=http_status)
+
+
+# Statuses a vendor waits in for an approver's decision.
+PENDING_APPROVAL_STATUSES = ("submitted", "resubmitted", "approval_in_progress")
+
+# What each onboarding email is, for the email history.
+EMAIL_TEMPLATE_LABELS = {
+    "vendor_invited.html": "Invitation",
+    "vendor_invite_admin_notice.html": "Invitation notice to admin",
+    "vendor_submitted_for_approval.html": "Submitted for approval",
+    "vendor_resubmitted.html": "Resubmitted",
+    "vendor_stage_approved_next_level.html": "Approved at a level",
+    "vendor_approval_in_progress.html": "Approval in progress",
+    "vendor_fully_approved.html": "Approval",
+    "vendor_rejected.html": "Rejection",
+    "vendor_request_changes.html": "Additional information requested",
+}
+
+
+def _email_outcome(vendor, template, since):
+    """What happened to the email to the vendor just triggered: 'sent' / 'failed' (from the
+    email log), 'queued' (a Celery worker sends it later) or 'not_sent' (no vendor email).
+    Never reports 'sent' unless the mail server accepted it."""
+    if not vendor.email:
+        return {"status": "not_sent", "error": "The vendor has no email address."}
+    log = vendor.email_logs.filter(template=template, recipient=vendor.email, created_at__gte=since).first()
+    if log is None:
+        return {"status": "queued", "error": None}
+    return {"status": log.status, "error": email_error_message(log.error) or None, "at": log.created_at}
+
+
+def _with_email(response, outcome):
+    response.data = {**response.data, "notification_email": outcome}
+    return response
 
 
 def _fresh_vendor(pk):
@@ -184,7 +220,7 @@ def _save_sections(vendor, payload, *, user=None, actor_label="", internal=True,
     errors = {}
     sections = {}
     for key, value in payload.items():
-        if key == "last_saved_step":
+        if key in ("last_saved_step", "completed_step"):
             continue
         if key not in SECTIONS:
             errors[key] = ["Unknown section."]
@@ -218,6 +254,12 @@ def _save_sections(vendor, payload, *, user=None, actor_label="", internal=True,
     else:
         step = None
 
+    # Save & Next names the step it completed; Save Draft sends none, so it never adds a tick.
+    completed_step = payload.get("completed_step")
+    if completed_step not in (None, "") and completed_step not in VENDOR_ONBOARDING_STEPS[:-1]:
+        errors["completed_step"] = ["Unknown onboarding step."]
+        completed_step = None
+
     if errors:
         if flat_errors and len(sections) == 1 and set(errors) <= set(sections):
             raise serializers.ValidationError(next(iter(errors.values())))
@@ -246,6 +288,10 @@ def _save_sections(vendor, payload, *, user=None, actor_label="", internal=True,
             if step is not None and step != vendor.last_saved_step:
                 vendor.last_saved_step = step
                 vendor.save(update_fields=["last_saved_step", "updated_at"])
+            if completed_step and completed_step not in (vendor.completed_onboarding_steps or []):
+                done = set(vendor.completed_onboarding_steps or []) | {completed_step}
+                vendor.completed_onboarding_steps = [s for s in VENDOR_ONBOARDING_STEPS if s in done]
+                vendor.save(update_fields=["completed_onboarding_steps", "updated_at"])
             if was_invited and vendor.status == "draft":
                 log_vendor_audit(vendor, "onboarding_started", user, actor_label=actor_label)
     except IntegrityError:
@@ -507,6 +553,102 @@ class VendorRaiseRequestView(APIView):
         return _admin_detail(vendor.pk, request, http_status=status.HTTP_201_CREATED)
 
 
+def _latest_invite_log(vendor, since=None):
+    logs = vendor.email_logs.filter(template="vendor_invited.html")
+    if since is not None:
+        # Only this request's attempt - an older row would report a previous send's outcome.
+        logs = logs.filter(created_at__gte=since)
+    return logs.first()
+
+
+def _latest_invite_email_status(vendor, since=None):
+    """'sent' / 'failed' from the email log, or 'queued' when a worker sends it later (production)."""
+    latest = _latest_invite_log(vendor, since)
+    return latest.status if latest else "queued"
+
+
+def _latest_invite_email_error(vendor, since=None):
+    """Safe, admin-readable reason for the latest failed invitation email ('' if it didn't fail)."""
+    latest = _latest_invite_log(vendor, since)
+    if not latest or latest.status != "failed":
+        return ""
+    return email_error_message(latest.error)
+
+
+class VendorInviteView(APIView):
+    """'Invite Vendor': creates the vendor request, issues a secure expiring link and emails the
+    invitation. The response says honestly whether the email went out ('sent' / 'failed' /
+    'queued'); the vendor record is kept either way so the admin can resend."""
+    permission_classes = [IsAuthenticated, HasPermissionCode]
+    authentication_classes = [JWTAuthentication]
+    permission_code = "vendor.create"
+
+    def post(self, request):
+        serializer = VendorInviteSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            vendor, raw_token = raise_vendor_request(serializer.to_vendor_fields(), request.user)
+        except IntegrityError:
+            return Response({"vendor_name": ["A vendor with this name already exists."]},
+                            status=status.HTTP_400_BAD_REQUEST)
+        log_vendor_audit(vendor, "created", request.user, remarks="Vendor invited - registration link emailed")
+        # The vendor and its link are committed by raise_vendor_request(); sending now (not
+        # on_commit) lets the response report the real outcome when Celery runs eagerly.
+        send_vendor_invited_notification.delay(vendor.id, raw_token, request.user.id)
+        email_status = _latest_invite_email_status(vendor)
+        notify_event(
+            default_approver_accounts(),
+            f"Vendor invited: {vendor.name}",
+            message=f"{_actor_name(request.user)} invited {vendor.email} to register as a vendor.",
+            module="vendor", action="invited", object_id=vendor.pk, link=f"/vendors/{vendor.pk}",
+            actor=request.user,
+        )
+        response = _admin_detail(vendor.pk, request, http_status=status.HTTP_201_CREATED)
+        response.data = {**response.data, "email_delivery": email_status, "email_error": _latest_invite_email_error(vendor)}
+        return response
+
+
+def _actor_name(user):
+    if not user:
+        return "The vendor"
+    return (user.get_full_name() or "").strip() or user.username
+
+
+class VendorRejectView(APIView):
+    """Final rejection with a mandatory reason, by the approver of the current stage."""
+    permission_classes = [IsAuthenticated, HasPermissionCode]
+    authentication_classes = [JWTAuthentication]
+    permission_code = "vendor.approve"
+
+    def post(self, request, pk):
+        vendor = get_object_or_404(Vendor, pk=pk)
+        if vendor.status not in ("submitted", "resubmitted", "approval_in_progress"):
+            return _error("Only a vendor awaiting approval can be rejected.", "not_pending")
+        instance = getattr(vendor, "approval_instance", None)
+        if not instance or not user_is_authorized_for_level(request.user, instance.current_level()):
+            return _error("You are not the approver for this vendor's current stage.", "not_approver", status.HTTP_403_FORBIDDEN)
+        serializer = RejectVendorSerializer(data=request.data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        reason = serializer.validated_data["reason"]
+        attempt_started = timezone.now()
+        with transaction.atomic():
+            vendor = apply_reject_action(vendor, request.user, reason)
+            log_vendor_audit(vendor, "rejected", request.user, remarks=reason, new_value="Rejected")
+            transaction.on_commit(lambda: send_vendor_rejected_notification.delay(vendor.id))
+            notify_event(
+                vendor.created_by,
+                f"Vendor rejected: {vendor.name}",
+                message=f"{_actor_name(request.user)} rejected the registration. Reason: {reason[:200]}",
+                module="vendor", action="rejected", object_id=vendor.pk, link=f"/vendors/{vendor.pk}",
+                actor=request.user,
+            )
+        return _with_email(_admin_detail(vendor.pk, request),
+                           _email_outcome(vendor, "vendor_rejected.html", attempt_started))
+
+
 class VendorResendInviteView(APIView):
     """Rotates the access token (revoking the old one) and resends the invite
     email with the new link - used when the original link expired or the
@@ -519,22 +661,67 @@ class VendorResendInviteView(APIView):
         vendor = get_object_or_404(Vendor, pk=pk)
         if vendor.status == "approved":
             return _error("This vendor request has already been approved.")
+        if vendor.status in ("submitted", "resubmitted", "approval_in_progress"):
+            return _error("This vendor has already submitted and is awaiting approval.", "already_submitted")
+
+        # Optional corrected address (e.g. the first one was mistyped and Gmail bounced it).
+        new_email = (request.data.get("email") or "").strip().lower()
+        if new_email and new_email != (vendor.email or "").lower():
+            from django.core.validators import validate_email
+            from django.core.exceptions import ValidationError as DjangoValidationError
+            try:
+                validate_email(new_email)
+            except DjangoValidationError:
+                return Response({"email": ["Enter a valid email address."]}, status=status.HTTP_400_BAD_REQUEST)
+            others = Vendor.objects.filter(email__iexact=new_email, is_archived=False).exclude(pk=vendor.pk)
+            if others.filter(status="approved").exists():
+                return Response({"email": ["This email address already belongs to an approved vendor."]},
+                                status=status.HTTP_400_BAD_REQUEST)
+            if others.exists():
+                return Response({"email": ["Another vendor invitation already uses this email address."]},
+                                status=status.HTTP_400_BAD_REQUEST)
+            old_email = vendor.email
+            vendor.email = new_email
+            vendor.save(update_fields=["email"])
+            log_vendor_audit(vendor, "updated", request.user, field_name="email", old_value=old_email,
+                             new_value=new_email, remarks="Email corrected before resending the invitation")
+        else:
+            new_email = ""
+
         if not vendor.email:
             return _error("Add the vendor's contact email before sending the onboarding email.")
-        last = vendor.email_logs.filter(template="vendor_invited.html").first()
-        if last and timezone.now() - last.created_at < ONBOARDING_EMAIL_COOLDOWN:
+        last = vendor.email_logs.filter(template="vendor_invited.html", recipient=vendor.email).first()
+        # The cooldown stops repeat emails to the vendor; after a failed attempt nothing reached
+        # them, so the admin may retry straight away once the email settings are fixed. A corrected
+        # address has had nothing yet.
+        if last and last.status == "sent" and timezone.now() - last.created_at < ONBOARDING_EMAIL_COOLDOWN:
             return _error("An onboarding email was just sent. Please wait a minute before resending.", "email_cooldown",
                           status.HTTP_429_TOO_MANY_REQUESTS)
 
-        raw_token = generate_access_token(vendor, created_by=request.user)
-        transaction.on_commit(
-            lambda: send_vendor_invited_notification.delay(vendor.id, raw_token, request.user.id)
-        )
-        # In dev (eager Celery) the send has already happened; in production it's queued.
-        latest = vendor.email_logs.filter(template="vendor_invited.html").first()
+        with transaction.atomic():
+            reopened = vendor.status == "rejected"
+            if reopened:
+                reopen_rejected_vendor(vendor, request.user)
+                log_vendor_audit(vendor, "updated", request.user, old_value="Rejected", new_value="Invited",
+                                 remarks="Re-invited after rejection")
+            raw_token = generate_access_token(vendor, created_by=request.user)
+        # Committed above; in dev (eager Celery) the send happens here, in production it's queued.
+        attempt_started = timezone.now()
+        send_vendor_invited_notification.delay(vendor.id, raw_token, request.user.id)
+        email_status = _latest_invite_email_status(vendor, since=attempt_started)
+        if email_status == "failed":
+            # Never report a delivery the provider rejected; the new link exists, the email doesn't.
+            detail = "A new invitation link was created, but the email could not be sent."
+        elif reopened:
+            detail = "Invitation re-sent - the vendor can update and resubmit."
+        else:
+            detail = "Invitation resent."
         return Response({
-            "detail": "Invitation resent.",
-            "email_status": latest.status if latest else "queued",
+            "detail": detail,
+            "email_status": email_status,
+            "email_error": _latest_invite_email_error(vendor, since=attempt_started),
+            "email": vendor.email,
+            "email_changed": bool(new_email),
         })
 
 
@@ -749,28 +936,29 @@ class VendorSubmitForApprovalView(APIView):
 
         was_resubmission = vendor.change_requests.exists()
         try:
-            submit_vendor_for_approval(vendor, actor=request.user)
-        except ValueError as exc:
-            return _error(str(exc), "no_approval_workflow")
-        log_vendor_audit(vendor, "submitted", request.user, remarks="Resubmitted" if was_resubmission else "")
-
-        if was_resubmission:
-            transaction.on_commit(lambda: send_vendor_resubmitted_notification.delay(vendor.id))
-        else:
-            transaction.on_commit(lambda: send_vendor_submitted_notification.delay(vendor.id))
-
-        # In-app bell notification, alongside the email above, to whoever is
-        # the approver at the vendor's current stage.
-        level = vendor.approval_instance.current_level() if hasattr(vendor, "approval_instance") else None
-        notify(
-            level_recipient_accounts(level),
-            title=f"Vendor onboarding {'resubmitted' if was_resubmission else 'submitted'}: {vendor.name}",
-            message=f"{vendor.vendor_reference_no or vendor.name} is awaiting your approval.",
-            category="vendor_approval",
-            link="/vendors/approvals",
-        )
-
+            complete_vendor_onboarding(vendor, actor=request.user)
+        except VendorAlreadySubmitted:
+            return _error("This vendor's onboarding has already been submitted.", "already_submitted",
+                          status.HTTP_409_CONFLICT)
+        log_vendor_audit(vendor, "submitted", request.user,
+                         remarks="Resubmitted - onboarding completed" if was_resubmission else "Onboarding completed")
+        _notify_onboarding_completed(vendor, actor=request.user)
         return _admin_detail(vendor.pk, request)
+
+
+def _notify_onboarding_completed(vendor, actor=None):
+    """Submission completes onboarding (no approval step): email + bell notification to the admin
+    who invited the vendor (or the vendor admins when there is none), once the submit commits."""
+    transaction.on_commit(lambda: send_vendor_onboarding_completed_notification.delay(vendor.id))
+    contact = f"{vendor.name} ({vendor.email})" if vendor.email else vendor.name
+    notify_event(
+        onboarding_completed_recipient_accounts(vendor),
+        "Vendor Onboarding Completed",
+        message=(f"The vendor {contact} has successfully completed and submitted the onboarding form. "
+                 "The vendor submission is available in the Vendor Management section."),
+        module="vendor", action="onboarding_completed", object_id=vendor.pk, link=f"/vendors/{vendor.pk}",
+        actor=actor,
+    )
 
 
 class VendorSubmissionVersionListView(APIView):
@@ -790,6 +978,16 @@ class VendorApprovalQueueView(APIView):
     permission_code = "vendor.approve"
 
     def get(self, request):
+        # ?status=approved|rejected lists the decided vendors (the workbench's history tabs).
+        decided = request.query_params.get("status")
+        if decided in ("approved", "rejected"):
+            done = Vendor.objects.filter(status=decided, is_archived=False).select_related(
+                "onboarding_profile", "kyc", "bank_detail", "procurement_detail", "approved_by", "rejected_by",
+            ).prefetch_related("documents", "change_requests", "product_groups").order_by(
+                "-approved_at" if decided == "approved" else "-rejected_at"
+            )
+            return Response(VendorOnboardingDetailSerializer(done, many=True, context={"request": request}).data)
+
         qs = Vendor.objects.filter(
             status__in=["submitted", "resubmitted", "approval_in_progress"],
             approval_instance__isnull=False,
@@ -814,6 +1012,8 @@ class VendorApproveView(APIView):
 
     def post(self, request, pk):
         vendor = get_object_or_404(Vendor, pk=pk)
+        if vendor.status not in PENDING_APPROVAL_STATUSES:
+            return _error(f"This vendor is not awaiting approval (status: {vendor.get_status_display()}).", "not_pending")
         instance = getattr(vendor, "approval_instance", None)
         if not instance or not user_is_authorized_for_level(request.user, instance.current_level()):
             return _error("You are not the approver for this vendor's current stage.", "not_approver", status.HTTP_403_FORBIDDEN)
@@ -825,34 +1025,46 @@ class VendorApproveView(APIView):
                           missing=[issue["message"] for issue in outstanding], issues=outstanding)
 
         comments = request.data.get("comments", "")
-        apply_approval_action(vendor, request.user, comments=comments)
+        attempt_started = timezone.now()
+        try:
+            # Atomic: the status, approver, time and history row are saved together or not at all.
+            apply_approval_action(vendor, request.user, comments=comments)
+        except ValueError:
+            # Another approver acted on this stage first (both passed the check above).
+            return _error("This vendor was just decided by someone else. Refresh to see its status.",
+                          "already_decided", status.HTTP_409_CONFLICT)
         log_vendor_audit(
             vendor, "approved", request.user, remarks=comments,
             new_value="Approved" if vendor.status == "approved" else "Approval level advanced",
         )
 
+        email_outcome = None
         if vendor.status == "approved":
+            # The approval is committed already; a failed email is reported (and can be resent),
+            # it never undoes the approval.
             transaction.on_commit(lambda: send_vendor_approved_notification.delay(vendor.id))
-            notify(
+            email_outcome = _email_outcome(vendor, "vendor_fully_approved.html", attempt_started)
+            notify_event(
                 vendor.created_by,
-                title=f"Vendor approved: {vendor.name}",
-                message=f"{vendor.vendor_reference_no or vendor.name} has been fully approved.",
-                category="vendor_approval",
-                link=f"/vendors/{vendor.id}",
+                f"Vendor approved: {vendor.name}",
+                message=f"{vendor.vendor_reference_no or vendor.name} was approved by {_actor_name(request.user)}.",
+                module="vendor", action="approved", object_id=vendor.pk, link=f"/vendors/{vendor.id}",
+                actor=request.user,
             )
         else:
             transaction.on_commit(lambda: send_vendor_approval_advanced_notification.delay(vendor.id))
             transaction.on_commit(lambda: send_vendor_approval_in_progress_notification.delay(vendor.id))
             next_level = vendor.approval_instance.current_level() if hasattr(vendor, "approval_instance") else None
-            notify(
+            notify_event(
                 level_recipient_accounts(next_level),
-                title=f"Vendor awaiting your approval: {vendor.name}",
+                f"Vendor awaiting your approval: {vendor.name}",
                 message=f"{vendor.vendor_reference_no or vendor.name} advanced to the next approval stage.",
-                category="vendor_approval",
-                link="/vendors/approvals",
+                module="vendor", action="approval_advanced", object_id=vendor.pk, link=f"/vendors/{vendor.id}",
+                actor=request.user,
             )
 
-        return _admin_detail(vendor.pk, request)
+        response = _admin_detail(vendor.pk, request)
+        return _with_email(response, email_outcome) if email_outcome else response
 
 
 class VendorRequestChangesView(APIView):
@@ -870,6 +1082,7 @@ class VendorRequestChangesView(APIView):
         if not serializer.is_valid():
             return Response(serializer.errors, status=400)
 
+        attempt_started = timezone.now()
         change_request = apply_request_changes_action(vendor, request.user, **serializer.validated_data)
         log_vendor_audit(vendor, "changes_requested", request.user, field_name=change_request.section,
                          remarks=change_request.required_changes)
@@ -877,15 +1090,71 @@ class VendorRequestChangesView(APIView):
         transaction.on_commit(
             lambda: send_vendor_request_changes_notification.delay(vendor.id, change_request.id)
         )
-        notify(
+        notify_event(
             vendor.created_by,
-            title=f"Changes requested: {vendor.name}",
-            message=f"The approver requested changes on {vendor.vendor_reference_no or vendor.name}.",
-            category="vendor_approval",
-            link=f"/vendors/{vendor.id}",
+            f"Changes requested: {vendor.name}",
+            message=f"{_actor_name(request.user)} requested changes on {vendor.vendor_reference_no or vendor.name}.",
+            module="vendor", action="changes_requested", object_id=vendor.pk, link=f"/vendors/{vendor.id}",
+            actor=request.user,
         )
 
-        return _admin_detail(vendor.pk, request)
+        return _with_email(_admin_detail(vendor.pk, request),
+                           _email_outcome(vendor, "vendor_request_changes.html", attempt_started))
+
+
+class VendorResendApprovalEmailView(APIView):
+    """POST: send the approval email to an approved vendor again - after it failed, or if the
+    vendor didn't get it. Approvers only; one attempt a minute."""
+    permission_classes = [IsAuthenticated, HasPermissionCode]
+    authentication_classes = [JWTAuthentication]
+    permission_code = "vendor.approve"
+
+    def post(self, request, pk):
+        vendor = get_object_or_404(Vendor, pk=pk)
+        if vendor.status != "approved":
+            return _error("Only an approved vendor can be sent the approval email.", "not_approved")
+        if not vendor.email:
+            return _error("This vendor has no email address.", "no_email")
+        last = vendor.email_logs.filter(template="vendor_fully_approved.html", recipient=vendor.email).first()
+        if last and timezone.now() - last.created_at < ONBOARDING_EMAIL_COOLDOWN:
+            return _error("The approval email was just sent. Please wait a minute before resending.", "email_cooldown",
+                          status.HTTP_429_TOO_MANY_REQUESTS)
+        attempt_started = timezone.now()
+        send_vendor_approved_notification.delay(vendor.id, True)
+        outcome = _email_outcome(vendor, "vendor_fully_approved.html", attempt_started)
+        log_vendor_audit(vendor, "email_sent" if outcome["status"] == "sent" else "email_failed", request.user,
+                         new_value="Approval email resent", remarks=outcome.get("error") or "")
+        http_status = status.HTTP_502_BAD_GATEWAY if outcome["status"] == "failed" else status.HTTP_200_OK
+        message = {
+            "sent": "Approval email sent.",
+            "queued": "Approval email queued for sending.",
+            "failed": "The approval email could not be sent. Please retry sending the email.",
+        }.get(outcome["status"], "The approval email was not sent.")
+        return Response({"message": message, "notification_email": outcome}, status=http_status)
+
+
+class VendorEmailHistoryView(APIView):
+    """GET: every onboarding email attempt for the vendor, newest first - what, to whom,
+    when, and whether the mail server accepted it (with a safe reason when it didn't)."""
+    permission_classes = [IsAuthenticated, HasPermissionCode]
+    authentication_classes = [JWTAuthentication]
+    permission_code = "vendor.view"
+
+    def get(self, request, pk):
+        vendor = get_object_or_404(Vendor, pk=pk)
+        return Response([
+            {
+                "id": log.id,
+                "email_type": EMAIL_TEMPLATE_LABELS.get(log.template, log.template),
+                "template": log.template,
+                "subject": log.subject,
+                "recipient": log.recipient,
+                "status": log.status,
+                "error": email_error_message(log.error) or None,
+                "created_at": log.created_at,
+            }
+            for log in vendor.email_logs.all()[:100]
+        ])
 
 
 class VendorApprovalHistoryView(APIView):
@@ -999,7 +1268,7 @@ class VendorApprovalConfigResolveView(APIView):
 def _choices_payload():
     currency_names = dict(CURRENCY_CHOICES)
     return {
-        "vendor_types": [{"value": k, "label": v} for k, v in Vendor.VENDOR_TYPE_CHOICES],
+        "vendor_types": [{"value": k, "label": v} for k, v in Vendor.SELECTABLE_VENDOR_TYPE_CHOICES],
         "vendor_statuses": [{"value": k, "label": v} for k, v in Vendor.STATUS_CHOICES],
         "msme_categories": [{"value": k, "label": v} for k, v in VendorOnboardingProfile.MSME_CATEGORY_CHOICES],
         "document_categories": [{"value": k, "label": v} for k, v in VendorDocument.CATEGORY_CHOICES],
@@ -1060,11 +1329,21 @@ class VendorPublicChoicesView(_VendorPublicThrottledView):
 class _VendorPublicView(_VendorPublicThrottledView):
     def get_vendor(self, request, token):
         try:
-            return validate_public_token(
+            vendor = validate_public_token(
                 token,
                 ip_address=_client_ip(request),
                 user_agent=request.META.get("HTTP_USER_AGENT", ""),
             )
+            # Tell the inviting admin, once, that the vendor opened the invitation.
+            if vendor.status == "invited" and vendor.created_by_id and vendor.access_logs.count() == 1:
+                notify_event(
+                    vendor.created_by,
+                    f"Vendor opened the invitation: {vendor.name}",
+                    message="The vendor has started the registration form.",
+                    module="vendor", action="invitation_opened", object_id=vendor.pk,
+                    link=f"/vendors/{vendor.pk}",
+                )
+            return vendor
         except InvalidTokenError as exc:
             if exc.reason == "expired":
                 raise NotFound(
@@ -1195,19 +1474,15 @@ class VendorPublicSubmitView(_VendorPublicView):
 
         was_resubmission = vendor.change_requests.exists()
         try:
-            submit_vendor_for_approval(vendor, actor=None)
-        except ValueError:
-            # The workflow configuration is internal - don't show it to the vendor.
-            logger.warning("Vendor %s self-service submission has no approval workflow", vendor.id)
-            return _error("Your information couldn't be submitted right now. Please contact the team that invited you.",
-                          "no_approval_workflow")
-        log_vendor_audit(vendor, "submitted", actor_label="vendor", remarks="Resubmitted" if was_resubmission else "")
-
-        if was_resubmission:
-            transaction.on_commit(lambda: send_vendor_resubmitted_notification.delay(vendor.id))
-        else:
-            transaction.on_commit(lambda: send_vendor_submitted_notification.delay(vendor.id))
-
+            complete_vendor_onboarding(vendor, actor=None)
+        except VendorAlreadySubmitted:
+            return _error("Your vendor onboarding form has already been submitted.", "already_submitted",
+                          status.HTTP_409_CONFLICT)
+        log_vendor_audit(vendor, "submitted", actor_label="vendor",
+                         remarks="Resubmitted - onboarding completed" if was_resubmission else "Onboarding completed")
+        _notify_onboarding_completed(vendor)
+        # Built from the pk: the vendor's link was just revoked, but this response still carries
+        # the completed record for the confirmation screen.
         return _public_detail(vendor.pk, request)
 
 

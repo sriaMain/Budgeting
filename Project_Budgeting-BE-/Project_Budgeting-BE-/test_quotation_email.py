@@ -13,6 +13,14 @@ Or in Django shell:
     exec(open('test_quotation_email.py').read())
 """
 
+# `manage.py test` discovers this file by its test_*.py name and imports it as a
+# module - before the test database exists - so the code below would write demo
+# rows into the real configured database. Skip it there; the manual usages above
+# run it under a different module name and are unaffected.
+if __name__ == "test_quotation_email":
+    import unittest
+    raise unittest.SkipTest("Manual script, not a unit test - it writes to the configured database.")
+
 from product_group.models import Quote, QuoteItem, Product_Services, ProductGroup
 from client.models import Company, POC
 from accounts.models import Account

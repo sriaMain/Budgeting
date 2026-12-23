@@ -4,15 +4,13 @@
  */
 
 import React, { useState, useEffect, useRef } from 'react';
-import { ArrowLeft, Plus, Trash2, GripVertical, ChevronDown, PackagePlus, ListPlus } from 'lucide-react';
+import { ArrowLeft, Plus, Trash2, GripVertical, ChevronDown, ListPlus, FilePen } from 'lucide-react';
 import { useNavigate, useParams, useLocation, useSearchParams } from 'react-router-dom';
 import { Layout } from '../components/Layout';
-import { AddClientModal } from '../components/AddClientModal';
-import ProductServiceDrawer from '../components/ProductServiceDrawer';
 import { SearchableSelect, type SearchableSelectOption } from '../components/SearchableSelect';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { LoaderIcon } from '../components/Icons';
-import { getCatalogItems, getCatalogPermissions, kindOf, type CatalogItem, type CatalogKind, type CatalogPermissions } from '../services/catalog';
+import { getCatalogItems, kindOf, type CatalogItem, type CatalogKind } from '../services/catalog';
 import type { Quote, QuoteFormData, PipelineStage } from '../types/pipeline.types';
 import type { FormErrors } from '../types';
 import axiosInstance from '../utils/axiosInstance';
@@ -96,7 +94,6 @@ const fieldClass = (invalid: boolean, size = 'h-10 px-3') =>
   `${FIELD_BASE} ${size} ${invalid
     ? 'border-red-500 focus:border-red-500 focus:ring-red-500 dark:border-red-500'
     : 'border-gray-300 focus:border-teal-600 focus:ring-teal-600 dark:border-gray-700 dark:focus:ring-violet-500'}`;
-const ICON_BUTTON = 'flex shrink-0 items-center justify-center rounded-md border border-gray-300 bg-white text-teal-700 hover:bg-teal-50 hover:border-teal-600 focus:outline-none focus:ring-2 focus:ring-teal-600 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-white dark:border-gray-700 dark:bg-gray-800 dark:text-violet-300 dark:hover:bg-gray-700';
 const SECTION = 'rounded-lg border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-900';
 const SECTION_TITLE = 'text-base font-semibold text-gray-900 dark:text-white';
 
@@ -130,13 +127,21 @@ export default function AddQuotePage() {
     return today.toISOString().split('T')[0];
   };
 
+  // Earliest End Date a quote accepts: tomorrow in the user's own timezone (today and past are rejected).
+  const getTomorrowDate = () => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+
   const [clients, setClients] = useState<Client[]>([]);
-  const [catalogPermissions, setCatalogPermissions] = useState<CatalogPermissions>({ can_manage: false, can_view_accounting: false });
   const [services, setServices] = useState<Service[]>([]);
   const [statusChoices, setStatusChoices] = useState<StatusChoice[]>([]);
   const [unitChoices, setUnitChoices] = useState<UnitChoice[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  // Which save is running, for the button spinners.
+  const [savingDraft, setSavingDraft] = useState(false);
   // Keyed like the API's fields (quote_name, client, items, ...) so server and local
   // validation messages land under the same field; row fields use `item:<row id>:<field>`.
   const [errors, setErrors] = useState<FormErrors>({});
@@ -148,11 +153,12 @@ export default function AddQuotePage() {
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   // Quote currency as saved (edit mode); a new quote takes the backend default.
   const [currency, setCurrency] = useState('');
-  const [isAddClientModalOpen, setIsAddClientModalOpen] = useState(false);
-  const [isAddServiceModalOpen, setIsAddServiceModalOpen] = useState(false);
-  // What the "+" next to a line creates: follows that line's Group (service by default).
-  const [quickAddKind, setQuickAddKind] = useState<CatalogKind>('service');
   const [originalStatus, setOriginalStatus] = useState<string>(''); // Track original status for edit mode
+  // End Date as saved (quote edit): an unchanged past date doesn't block editing other fields.
+  const [originalDueDate, setOriginalDueDate] = useState<string>('');
+  // Project edit: the saved client / POC ids, so an unchanged field is sent back as saved
+  // (and not cleared) even if its name can't be matched in the loaded client list.
+  const [savedProjectRefs, setSavedProjectRefs] = useState<{ client: number | null; poc: number | null }>({ client: null, poc: null });
   // Header fields lock once a project has been created from the quote (every
   // quote is Confirmed from creation, so Confirmed alone no longer locks it).
   const [isConfirmedQuote, setIsConfirmedQuote] = useState(false);
@@ -162,7 +168,7 @@ export default function AddQuotePage() {
 
   const [quoteDetails, setQuoteDetails] = useState({
     dateOfIssue: getTodayDate(),
-    dueDate: getTodayDate(),
+    dueDate: getTomorrowDate(),
     client: '',
     poc: '',
     // New quotes are saved as Confirmed by the backend - there is no status to
@@ -242,25 +248,29 @@ export default function AddQuotePage() {
         const data = response.data;
 
         if (projectId) {
-          // Map project data
+          // Map project data (GET /projects/<id>/: client = id, company_name, client_poc = id,
+          // client_poc_name, status = a Project status value)
           setQuoteDetails({
             dateOfIssue: data.start_date || getTodayDate(),
             dueDate: data.end_date || getTodayDate(),
-            client: data.client_details?.company_name || data.client?.company_name || data.client_details?.name || data.client_name || '',
-            poc: '', // Projects might not have POC in the same way
+            client: data.company_name || '',
+            poc: data.client_poc_name || '',
             status: data.status || '',
             quoteName: data.project_name || '',
           });
+          setOriginalStatus(data.status || '');
+          setSavedProjectRefs({ client: data.client ?? null, poc: data.client_poc ?? null });
         } else {
           // Lock the header once a project exists for this quote
           if (data.has_project) {
             setIsConfirmedQuote(true);
           }
 
-          // Map quote data
+          // Map quote data (a draft may be incomplete - leave its empty fields empty)
+          const isDraftQuote = data.status === 'Draft';
           setQuoteDetails({
-            dateOfIssue: data.date_of_issue || getTodayDate(),
-            dueDate: data.due_date || getTodayDate(),
+            dateOfIssue: data.date_of_issue || (isDraftQuote ? '' : getTodayDate()),
+            dueDate: data.due_date || (isDraftQuote ? '' : getTodayDate()),
             client: data.client_details?.company_name || data.client?.company_name || data.client_name || '',
             poc: data.poc_details?.poc_name || '',
             status: data.status || '',
@@ -269,6 +279,7 @@ export default function AddQuotePage() {
 
           // Store original status to compare later
           setOriginalStatus(data.status || '');
+          setOriginalDueDate(data.due_date || '');
 
           // Populate the saved tax percentage — this was previously left at
           // its default of 0 when opening a quote for editing.
@@ -308,8 +319,7 @@ export default function AddQuotePage() {
       await Promise.allSettled([
         fetchClients(),
         fetchCatalogItems(),
-        getCatalogPermissions().then(setCatalogPermissions),
-        // Status is only chosen when editing an existing quote
+        // Status is only chosen when editing an existing quote or project
         ...(isEditMode ? [fetchStatusChoices()] : []),
         fetchUnitChoices(),
       ]);
@@ -344,9 +354,10 @@ export default function AddQuotePage() {
 
   const fetchStatusChoices = async () => {
     try {
-      const response = await axiosInstance.get('/quote-status-choices/');
+      // A project has its own statuses (Planning, Development In Progress, ...), not the quote stages.
+      const response = await axiosInstance.get(projectId ? '/project-status-choices/' : '/quote-status-choices/');
       if (response.status === 200) {
-        const choices: StatusChoice[] = response.data;
+        const choices: StatusChoice[] = Array.isArray(response.data) ? response.data : (response.data?.status_choices ?? []);
         setStatusChoices(choices);
       }
     } catch (err) {
@@ -377,12 +388,10 @@ export default function AddQuotePage() {
     setQuoteDetails(prev => {
       let processedValue = value;
 
-      // Validate Quote Name - only alphabetic characters and spaces, max 25 chars
+      // Quote Name - only alphabetic characters and spaces; no length limit
       if (field === 'quoteName') {
         // Remove any non-alphabetic characters (except spaces)
         processedValue = value.replace(/[^a-zA-Z\s]/g, '');
-        // Limit to 25 characters
-        processedValue = processedValue.slice(0, 25);
       }
 
       const updated = { ...prev, [field]: processedValue };
@@ -557,12 +566,34 @@ export default function AddQuotePage() {
     value.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   // What the API requires, checked first so each problem shows under its own field.
+  // Editing a saved draft (status Draft): Save Draft updates it, Submit validates the whole form and
+  // moves it into the pipeline at Opportunity. This is the only place a draft is submitted.
+  const isDraft = !projectId && originalStatus === 'Draft';
+
+  // Save Draft: anything may be missing, but what is filled in must still be valid.
+  const validateDraft = (): FormErrors => {
+    const found: FormErrors = {};
+    if (quoteDetails.dueDate && quoteDetails.dueDate !== originalDueDate && quoteDetails.dueDate < getTomorrowDate()) {
+      found.due_date = 'End date must be a future date (tomorrow or later).';
+    }
+    items.filter(item => item.product).forEach(item => {
+      if (!(item.quantity >= 1)) found[`item:${item.id}:quantity`] = 'Must be at least 1';
+      if (item.unit_price < 0) found[`item:${item.id}:unit_price`] = "Can't be negative";
+    });
+    return found;
+  };
+
   const validate = (): FormErrors => {
     const found: FormErrors = {};
     const kind = projectId ? 'project' : 'quote';
     if (!quoteDetails.quoteName.trim()) found[`${kind}_name`] = `Enter a ${kind} name.`;
     if (!quoteDetails.dateOfIssue) found[projectId ? 'start_date' : 'date_of_issue'] = 'Choose the date of issue.';
     if (!quoteDetails.dueDate) found[projectId ? 'end_date' : 'due_date'] = 'Choose the end date.';
+    else if (!projectId && (!quoteId || isDraft || quoteDetails.dueDate !== originalDueDate)
+      && quoteDetails.dueDate < getTomorrowDate()) {
+      // YYYY-MM-DD strings compare in date order. Covers typed dates too, which the picker's min can't stop.
+      found.due_date = 'End date must be a future date (tomorrow or later).';
+    }
     if (projectId) return found; // a project edit saves only these header fields
     if (!quoteDetails.client) found.client = 'Select a client.';
     const lines = items.filter(item => item.product);
@@ -574,10 +605,13 @@ export default function AddQuotePage() {
     return found;
   };
 
-  const handleSubmit = async (e?: React.SyntheticEvent) => {
+  const handleSubmit = (e?: React.SyntheticEvent) => save(false, e);
+  const handleSaveDraft = (e?: React.SyntheticEvent) => save(true, e);
+
+  const save = async (asDraft: boolean, e?: React.SyntheticEvent) => {
     e?.preventDefault();
-    if (submittingRef.current) return;
-    const found = validate();
+    if (submittingRef.current) return; // one save at a time: no duplicate quotes from double clicks
+    const found = asDraft ? validateDraft() : validate();
     if (Object.keys(found).length > 0) {
       setErrors(found);
       toast.error('Please fix the highlighted fields.');
@@ -585,6 +619,7 @@ export default function AddQuotePage() {
     }
     submittingRef.current = true;
     setIsSaving(true);
+    setSavingDraft(asDraft);
     setErrors({});
 
     try {
@@ -611,15 +646,22 @@ export default function AddQuotePage() {
       console.log('Submitting payload items:', quoteItems);
 
       // Build payload - only include status if it changed (for edit mode)
+      // Project: an unchanged client / POC keeps its saved id; a cleared POC is sent as null.
+      const projectClientId = selectedClient?.id
+        ?? (quoteDetails.client ? savedProjectRefs.client : null);
+      const projectPocId = !quoteDetails.poc ? null
+        : pocId ?? (projectClientId === savedProjectRefs.client ? savedProjectRefs.poc : null);
       const basePayload = projectId ? {
         project_name: quoteDetails.quoteName?.trim() || '',
         start_date: quoteDetails.dateOfIssue,
         end_date: quoteDetails.dueDate,
-        client: selectedClient?.id || null,
+        client: projectClientId,
+        client_poc: projectPocId,
       } : {
         quote_name: quoteDetails.quoteName?.trim() || '',
-        date_of_issue: quoteDetails.dateOfIssue,
-        due_date: quoteDetails.dueDate,
+        // A draft may leave dates empty (null); a full save always has them (validate()).
+        date_of_issue: quoteDetails.dateOfIssue || null,
+        due_date: quoteDetails.dueDate || null,
         client: selectedClient?.id || null,
         ...(pocId && { poc: pocId }),
         tax_percentage: taxPercentage,
@@ -630,12 +672,17 @@ export default function AddQuotePage() {
         ...(forProjectId && { project: parseInt(forProjectId, 10) })
       };
 
-      // A new quote never sends a status (the backend saves it as Confirmed);
-      // in edit mode only send it when it was changed.
-      const payload = {
-        ...basePayload,
-        ...(isEditMode && quoteDetails.status && quoteDetails.status !== originalStatus ? { status: quoteDetails.status } : {})
-      };
+      // A new quote sends no status (the backend saves it as Confirmed) unless saved as a Draft;
+      // Submit on a draft moves it to Opportunity; other edits send status only when changed.
+      let statusPart: { status?: string } = {};
+      if (asDraft) {
+        statusPart = isEditMode ? {} : { status: 'Draft' };
+      } else if (isDraft) {
+        statusPart = { status: 'Oppurtunity' };
+      } else if (isEditMode && quoteDetails.status && quoteDetails.status !== originalStatus) {
+        statusPart = { status: quoteDetails.status };
+      }
+      const payload = { ...basePayload, ...statusPart };
 
       let response;
       if (isEditMode) {
@@ -647,7 +694,20 @@ export default function AddQuotePage() {
 
       if (response.status >= 200 && response.status < 300) {
         setIsDirty(false);
-        toast.success(`${projectId ? 'Project' : 'Quote'} ${isEditMode ? 'updated' : 'created'} successfully`);
+        if (asDraft) {
+          toast.success('Draft saved. It stays out of the pipeline until you submit it.');
+          // A new draft continues as an edit of the saved record, so saving again updates it
+          // instead of creating another one.
+          if (!isEditMode && response.data?.quote_no) {
+            navigate(`/pipeline/edit-quote/${response.data.quote_no}${forProjectId ? `?forProject=${forProjectId}` : ''}`, { replace: true });
+          } else {
+            setOriginalDueDate(quoteDetails.dueDate);
+          }
+          return;
+        }
+        toast.success(isDraft
+          ? 'Quotation submitted to the pipeline (Opportunity)'
+          : `${projectId ? 'Project' : 'Quote'} ${isEditMode ? 'updated' : 'created'} successfully`);
         if (projectId) {
           navigate(`/projects/${projectId}`);
         } else if (forProjectId) {
@@ -672,6 +732,7 @@ export default function AddQuotePage() {
     } finally {
       submittingRef.current = false;
       setIsSaving(false);
+      setSavingDraft(false);
     }
   };
 
@@ -686,7 +747,7 @@ export default function AddQuotePage() {
     return () => window.removeEventListener('beforeunload', warn);
   }, [isDirty]);
 
-  const backPath = projectId ? `/projects/${projectId}` : forProjectId ? `/projects/${forProjectId}?tab=Finances` : '/pipeline';
+  const backPath = projectId ? `/projects/${projectId}` : forProjectId ? `/projects/${forProjectId}?tab=Finances` : isDraft ? '/pipeline?view=drafts' : '/pipeline';
   const backLabel = projectId || forProjectId ? 'Project Details' : 'Pipeline';
   // Back / Cancel: confirm first when there are unsaved edits.
   const requestLeave = () => {
@@ -695,24 +756,6 @@ export default function AddQuotePage() {
     } else {
       navigate(backPath);
     }
-  };
-
-  const handleClientAdded = (newClient: any) => {
-    const clientWithPocs: Client = {
-      ...newClient,
-      pocs: newClient.pocs || []
-    };
-    setClients(prev => [...prev, clientWithPocs]);
-    setQuoteDetails(prev => ({ ...prev, client: clientWithPocs.company_name, poc: '' }));
-    setIsDirty(true);
-    clearErrors('client', 'poc');
-  };
-
-  const handleServiceAdded = (newService: CatalogItem) => {
-    if (newService.is_active && newService.can_be_sold) {
-      setServices(prev => [...prev.filter(sv => sv.id !== String(newService.id)), toQuoteService(newService)]);
-    }
-    setIsAddServiceModalOpen(false);
   };
 
   // Duration strings from the budget API look like "HH:MM:SS"
@@ -734,15 +777,19 @@ export default function AddQuotePage() {
   const projectTotalHours = Number(projectBudget?.billable_hours) || 0;
   const projectRemainingHours = parseHmsToHours(projectBudget?.remaining_billable_hours);
 
-  const pageTitle = projectId ? 'Edit Project' : quoteId ? 'Edit Quotation' : 'Create Quotation';
+  const pageTitle = projectId ? 'Edit Project' : isDraft ? 'Edit Draft Quotation' : quoteId ? 'Edit Quotation' : 'Create Quotation';
   const subtitle = projectId
     ? 'Update the project name, dates and client.'
     : forProjectId
       ? `A follow-up quotation for ${projectSummary?.project_name || 'this project'}; it adds to the project's budget.`
-      : quoteId
-        ? `Quotation #${quoteId}${isConfirmedQuote ? ' · a project exists, so its client and dates are locked' : ''}`
-        : 'Add the client, line items and pricing. New quotations are saved as Confirmed.';
-  const saveLabel = projectId ? 'Save Project' : quoteId ? 'Update Quotation' : 'Save Quotation';
+      : isDraft
+        ? `Draft #${quoteId} · not in the pipeline. Save Draft keeps it here; Submit sends it to the pipeline (Opportunity).`
+        : quoteId
+          ? `Quotation #${quoteId}${isConfirmedQuote ? ' · a project exists, so its client and dates are locked' : ''}`
+          : 'Add the client, line items and pricing. New quotations are saved as Confirmed; Save Draft keeps an unfinished one out of the pipeline.';
+  const saveLabel = projectId ? 'Save Project' : isDraft ? 'Submit' : quoteId ? 'Update Quotation' : 'Save Quotation';
+  // Save Draft: on a new quotation, or while editing a draft (never on a quote already in the pipeline).
+  const canSaveDraft = !projectId && (!quoteId || isDraft);
   const pricedLines = items.filter(item => item.product).length;
   const nameError = errors.quote_name || errors.project_name;
   const issueError = errors.date_of_issue || errors.start_date;
@@ -839,6 +886,7 @@ export default function AddQuotePage() {
                   type="date"
                   value={quoteDetails.dueDate}
                   onChange={(e) => handleDetailChange('dueDate', e.target.value)}
+                  min={projectId ? undefined : getTomorrowDate()}
                   disabled={isConfirmedQuote}
                   aria-required="true"
                   aria-invalid={!!dueError}
@@ -857,7 +905,7 @@ export default function AddQuotePage() {
                   placeholder={`Enter ${projectId ? 'project' : 'quote'} name`}
                   value={quoteDetails.quoteName}
                   onChange={(e) => handleDetailChange('quoteName', e.target.value)}
-                  maxLength={25}
+                  maxLength={projectId ? 255 : undefined}
                   disabled={isConfirmedQuote}
                   aria-required="true"
                   aria-invalid={!!nameError}
@@ -868,7 +916,7 @@ export default function AddQuotePage() {
                   <FieldError id="quote-name-error" message={nameError} />
                 ) : (
                   <p id="quote-name-hint" className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-                    {quoteDetails.quoteName.length}/25 characters, letters and spaces only
+                    Letters and spaces only
                   </p>
                 )}
               </div>
@@ -877,31 +925,17 @@ export default function AddQuotePage() {
                 <label htmlFor="quote-client" className={LABEL}>
                   Client {!projectId && <span className="text-red-600" aria-hidden="true">*</span>}
                 </label>
-                <div className="flex gap-2">
-                  <div className="min-w-0 flex-1">
-                    <SearchableSelect
-                      id="quote-client"
-                      size="md"
-                      options={clientChoices}
-                      value={clientValue}
-                      onChange={(option) => handleDetailChange('client', option?.label ?? '')}
-                      placeholder={isLoadingData ? 'Loading clients…' : 'Search clients'}
-                      emptyMessage="No clients match"
-                      disabled={isLoadingData || isConfirmedQuote}
-                      invalid={!!errors.client}
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setIsAddClientModalOpen(true)}
-                    disabled={isConfirmedQuote}
-                    aria-label="Add new client"
-                    title="Add new client"
-                    className={`${ICON_BUTTON} h-10 w-10`}
-                  >
-                    <Plus size={18} />
-                  </button>
-                </div>
+                <SearchableSelect
+                  id="quote-client"
+                  size="md"
+                  options={clientChoices}
+                  value={clientValue}
+                  onChange={(option) => handleDetailChange('client', option?.label ?? '')}
+                  placeholder={isLoadingData ? 'Loading clients…' : 'Search clients'}
+                  emptyMessage="No clients match"
+                  disabled={isLoadingData || isConfirmedQuote}
+                  invalid={!!errors.client}
+                />
                 <FieldError id="quote-client-error" message={errors.client} />
               </div>
               <div>
@@ -921,7 +955,7 @@ export default function AddQuotePage() {
                 <FieldError id="quote-poc-error" message={errors.poc} />
               </div>
               {/* No status on create - a new quote is saved as Confirmed */}
-              {isEditMode && (
+              {isEditMode && !isDraft && (
                 <div>
                   <label htmlFor="quote-status" className={LABEL}>Status</label>
                   <div className="relative">
@@ -1056,32 +1090,17 @@ export default function AddQuotePage() {
                               </div>
                             </td>
                             <td className="px-2 py-2">
-                              <div className="flex gap-1.5">
-                                <div className="min-w-0 flex-1">
-                                  <SearchableSelect
-                                    size="sm"
-                                    portal
-                                    options={productChoices(kind)}
-                                    value={productValue(item.product)}
-                                    onChange={(option) => option && handleItemChange(item.id, 'product', option.label)}
-                                    placeholder={!kind ? 'Select group first' : kind === 'service' ? 'Search services' : 'Search products'}
-                                    emptyMessage={`No ${kind === 'product' ? 'products' : 'services'} match`}
-                                    disabled={!kind && !item.product}
-                                    ariaLabel={`Product or service, ${line}`}
-                                  />
-                                </div>
-                                {catalogPermissions.can_manage && (
-                                  <button
-                                    type="button"
-                                    onClick={() => { setQuickAddKind(kind || 'service'); setIsAddServiceModalOpen(true); }}
-                                    aria-label={`Add a new ${kind === 'product' ? 'product' : 'service'} to the catalog`}
-                                    title={`Add a new ${kind === 'product' ? 'product' : 'service'} to the catalog`}
-                                    className={`${ICON_BUTTON} h-9 w-9`}
-                                  >
-                                    <PackagePlus size={16} aria-hidden="true" />
-                                  </button>
-                                )}
-                              </div>
+                              <SearchableSelect
+                                size="sm"
+                                portal
+                                options={productChoices(kind)}
+                                value={productValue(item.product)}
+                                onChange={(option) => option && handleItemChange(item.id, 'product', option.label)}
+                                placeholder={!kind ? 'Select group first' : kind === 'service' ? 'Search services' : 'Search products'}
+                                emptyMessage={`No ${kind === 'product' ? 'products' : 'services'} match`}
+                                disabled={!kind && !item.product}
+                                ariaLabel={`Product or service, ${line}`}
+                              />
                             </td>
                             <td className="px-2 py-2">
                               <textarea
@@ -1268,36 +1287,35 @@ export default function AddQuotePage() {
                 >
                   Cancel
                 </button>
+                {canSaveDraft && (
+                  <button
+                    type="button"
+                    onClick={handleSaveDraft}
+                    disabled={isSaving || isLoadingData}
+                    aria-busy={isSaving && savingDraft}
+                    className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-md border border-teal-700 bg-white px-4 text-sm font-semibold text-teal-700 hover:bg-teal-50 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-2 disabled:opacity-60 disabled:cursor-not-allowed sm:flex-none dark:border-violet-400 dark:bg-gray-900 dark:text-violet-300 dark:hover:bg-gray-800 dark:focus:ring-offset-gray-900"
+                  >
+                    {isSaving && savingDraft
+                      ? <LoaderIcon className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      : <FilePen size={16} aria-hidden="true" />}
+                    {isSaving && savingDraft ? 'Saving…' : 'Save Draft'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleSubmit}
                   disabled={isSaving || isLoadingData}
-                  aria-busy={isSaving}
+                  aria-busy={isSaving && !savingDraft}
                   className="inline-flex h-10 flex-1 items-center justify-center gap-2 rounded-md bg-teal-700 px-5 text-sm font-semibold text-white hover:bg-teal-800 focus:outline-none focus:ring-2 focus:ring-teal-600 focus:ring-offset-2 disabled:opacity-60 disabled:cursor-not-allowed sm:flex-none dark:focus:ring-offset-gray-900"
                 >
-                  {isSaving && <LoaderIcon className="h-4 w-4 animate-spin" aria-hidden="true" />}
-                  {isSaving ? 'Saving…' : saveLabel}
+                  {isSaving && !savingDraft && <LoaderIcon className="h-4 w-4 animate-spin" aria-hidden="true" />}
+                  {isSaving && !savingDraft ? (isDraft ? 'Submitting…' : 'Saving…') : saveLabel}
                 </button>
               </div>
             </div>
           </div>
         </div>
       </div>
-
-      <AddClientModal
-        isOpen={isAddClientModalOpen}
-        onClose={() => setIsAddClientModalOpen(false)}
-        onClientAdded={handleClientAdded}
-      />
-
-      <ProductServiceDrawer
-        isOpen={isAddServiceModalOpen}
-        item={null}
-        kind={quickAddKind}
-        permissions={catalogPermissions}
-        onClose={() => setIsAddServiceModalOpen(false)}
-        onSaved={handleServiceAdded}
-      />
 
       <ConfirmDialog
         isOpen={isLeaveConfirmOpen}

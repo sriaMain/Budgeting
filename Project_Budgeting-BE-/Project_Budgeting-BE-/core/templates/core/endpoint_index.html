@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="NONE,NOARCHIVE">
+  <title>Project Budgeting API · Endpoint index</title>
+  <style>
+    html * { padding: 0; margin: 0; }
+    body { background: #fff; color: #000; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    header, main, footer { padding: 14px 24px; }
+    header, footer { border-bottom: 1px solid #ddd; }
+    footer { border-top: 1px solid #ddd; color: #555; font-size: 13px; }
+    h1 { font-size: 22px; font-weight: normal; margin-bottom: 6px; }
+    h2 { font-size: 18px; font-weight: normal; margin: 8px 0; }
+    p { margin-bottom: 6px; }
+    code, td.pattern, td.view { font-family: ui-monospace, Consolas, "Courier New", monospace; font-size: 13px; }
+    a { color: #000; }
+    ol.groups { margin: 8px 0 8px 28px; }
+    ol.groups li { margin: 5px 0; }
+    table { border-collapse: collapse; width: 100%; margin: 6px 0 10px; }
+    th, td { text-align: left; vertical-align: top; padding: 4px 8px; border-bottom: 1px solid #eee; }
+    th { font-weight: 600; border-bottom: 1px solid #ccc; white-space: nowrap; }
+    td.num { text-align: right; color: #555; width: 3em; font-variant-numeric: tabular-nums; }
+    td.pattern, td.view { word-break: break-all; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Project Budgeting API</h1>
+    {% if selected %}
+      <p><a href="{{ path }}">Back to API Index</a></p>
+      <p aria-label="Breadcrumb"><a href="{{ path }}">API Index</a> / {{ prefix }} · <a href="{{ path }}?prefix={{ prefix|urlencode }}&amp;format=json">JSON</a></p>
+    {% else %}
+      <p>Using the URLconf defined in <code>{{ urlconf }}</code>.</p>
+      <p>JSON: <a href="{{ path }}?format=json">{{ path }}?format=json</a> · Interactive documentation: <a href="/api/docs/">/api/docs/</a> · OpenAPI schema: <a href="/api/schema/">/api/schema/</a></p>
+    {% endif %}
+  </header>
+  <main>
+    {% if selected %}
+      <h2>{{ prefix }} <small>({{ selected.count }} endpoint{{ selected.count|pluralize }} · defined in {{ selected.apps|join:", " }})</small></h2>
+      <table>
+        <thead><tr><th>#</th><th>Full URL Pattern</th><th>View / ViewSet Name</th><th>HTTP Methods</th><th>Authentication</th></tr></thead>
+        <tbody>
+          {% for e in selected.endpoints %}
+          <tr>
+            <td class="num">{{ forloop.counter }}.</td>
+            <td class="pattern">
+              {% if e.url %}
+                <a href="{{ e.url }}">{{ e.pattern }}</a>
+              {% elif e.parameters %}
+                {{ e.pattern }}
+                <form method="post" action="{{ path }}{% if prefix %}?prefix={{ prefix|urlencode }}{% endif %}" style="margin-top:6px">
+                  {% csrf_token %}
+                  <input type="hidden" name="_endpoint_template" value="{{ e.pattern }}">
+                  {% for parameter in e.parameters %}
+                    <label>{{ parameter.name }} <input type="text" name="{{ parameter.name }}" required></label>
+                  {% endfor %}
+                  <button type="submit">Open endpoint</button>
+                </form>
+              {% else %}
+                {{ e.pattern }}
+              {% endif %}
+              {% if e.name %} [name='{{ e.name }}']{% endif %}
+            </td>
+            <td class="view">{{ e.view }}</td>
+            <td>{{ e.methods|join:", " }}</td>
+            <td>{{ e.auth }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% else %}
+      <h2>API groups</h2>
+      <p>{{ groups|length }} groups, {{ endpoints|length }} endpoints, in the order Django checks them. Open a group to see its endpoints.</p>
+      <table>
+        <thead><tr><th>#</th><th>API group</th><th>Endpoints</th><th>Defined in</th></tr></thead>
+        <tbody>
+          {% for g in groups %}
+          <tr>
+            <td class="num">{{ g.number }}.</td>
+            <td class="pattern"><a href="{{ path }}?prefix={{ g.prefix|urlencode }}">{{ g.prefix }}</a></td>
+            <td>{{ g.count }}</td>
+            <td class="view">{{ g.apps|join:", " }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </main>
+  <footer>
+    <p>Generated from the live URL configuration. The admin site, static/media files, private endpoints, and routes excluded by ENDPOINT_INDEX_EXCLUDE are not shown.</p>
+  </footer>
+</body>
+</html>

@@ -5,7 +5,9 @@ import { InputField } from '../../components/InputField';
 import { SelectField } from '../../components/SelectField';
 import * as api from '../../services/freelancerOnboarding';
 import { parseApiErrors } from '../../utils/parseApiErrors';
+import { toApiDate } from '../../utils/date';
 import type { FreelancerEquipmentPayload } from '../../types/freelancerOnboarding.types';
+import type { FormErrors } from '../../types';
 
 /** Lets the onboarding drawer save this section together with the rest of the form. */
 export interface EmbeddedSectionHandle {
@@ -42,6 +44,7 @@ export const FreelancerEquipmentTab = forwardRef<EmbeddedSectionHandle, Props>((
     const [dirty, setDirty] = useState(false);
     const [loading, setLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
+    const [errors, setErrors] = useState<FormErrors>({});
 
     const load = async () => {
         setLoading(true);
@@ -52,8 +55,10 @@ export const FreelancerEquipmentTab = forwardRef<EmbeddedSectionHandle, Props>((
                     ownership: equipment.ownership, brand: equipment.brand, model: equipment.model,
                     serial_number: equipment.serial_number, processor: equipment.processor,
                     ram: equipment.ram, storage: equipment.storage, operating_system: equipment.operating_system,
-                    asset_id: equipment.asset_id, issue_date: equipment.issue_date || '',
-                    return_date: equipment.return_date || '', condition: equipment.condition,
+                    asset_id: equipment.asset_id,
+                    // Native date inputs only take YYYY-MM-DD; null/blank shows an empty field.
+                    issue_date: toApiDate(equipment.issue_date) ?? '',
+                    return_date: toApiDate(equipment.return_date) ?? '', condition: equipment.condition,
                     remarks: equipment.remarks,
                 });
             } else {
@@ -73,18 +78,27 @@ export const FreelancerEquipmentTab = forwardRef<EmbeddedSectionHandle, Props>((
         e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>
     ) => {
         setValues((v) => ({ ...v, [field]: e.target.value as never }));
+        setErrors((prev) => (prev[field as string] ? { ...prev, [field as string]: '' } : prev));
         setDirty(true);
     };
 
     const handleSave = async (): Promise<boolean> => {
         setIsSaving(true);
         try {
-            await api.updateEquipment(freelancerId, values);
+            // Dates go out as YYYY-MM-DD; an empty (optional) date is sent as null, never ''.
+            await api.updateEquipment(freelancerId, {
+                ...values,
+                issue_date: toApiDate(values.issue_date),
+                return_date: toApiDate(values.return_date),
+            });
+            setErrors({});
             if (!embedded) toast.success('Equipment details saved');
             load();
             return true;
         } catch (err) {
-            toast.error(parseApiErrors(err).general || 'Failed to save equipment details');
+            const parsed = parseApiErrors(err);
+            setErrors(parsed);
+            toast.error(parsed.general || 'Failed to save equipment details');
             return false;
         } finally {
             setIsSaving(false);
@@ -128,8 +142,8 @@ export const FreelancerEquipmentTab = forwardRef<EmbeddedSectionHandle, Props>((
                         {showProvidedFields && (
                             <>
                                 <InputField label="Asset ID" value={values.asset_id} onChange={set('asset_id')} />
-                                <InputField label="Issue Date" type="date" value={values.issue_date || ''} onChange={set('issue_date')} />
-                                <InputField label="Return Date" type="date" value={values.return_date || ''} onChange={set('return_date')} />
+                                <InputField label="Issue Date" type="date" value={values.issue_date || ''} onChange={set('issue_date')} error={errors.issue_date || undefined} />
+                                <InputField label="Return Date" type="date" value={values.return_date || ''} onChange={set('return_date')} error={errors.return_date || undefined} />
                             </>
                         )}
                     </div>

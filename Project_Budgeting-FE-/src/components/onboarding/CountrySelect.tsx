@@ -1,5 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronDown, Search, X } from 'lucide-react';
+import { FLOATING_MENU_Z, useAnchoredMenu } from '../useAnchoredMenu';
 import { useCountries } from '../../hooks/useCountries';
 import { findCountry, type CountrySummary } from '../../services/countries';
 import { FieldShell } from './FieldShell';
@@ -40,7 +42,18 @@ export const CountrySelect: React.FC<CountrySelectProps> = ({
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  // Portalled list: opens below (scrolling inside when shorter than 320px; above only when under
+  // 200px - search box plus a few rows - is left below), never clipped by a drawer.
+  const { style: menuStyle } = useAnchoredMenu(triggerRef, open, { preferredHeight: 320, minWidth: 256, minHeightBelow: 200 });
+
+  // Focus the search box once the list is positioned, without scrolling the page or the drawer.
+  useEffect(() => {
+    if (open) searchRef.current?.focus({ preventScroll: true });
+  }, [open]);
 
   const selected = useMemo(() => findCountry(countries, value), [countries, value]);
 
@@ -60,7 +73,8 @@ export const CountrySelect: React.FC<CountrySelectProps> = ({
   useEffect(() => {
     if (!open) return;
     const close = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (containerRef.current && !containerRef.current.contains(target) && !menuRef.current?.contains(target)) {
         setOpen(false);
         setQuery('');
       }
@@ -91,6 +105,11 @@ export const CountrySelect: React.FC<CountrySelectProps> = ({
       if (filtered[active]) pick(filtered[active]);
     } else if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      setQuery('');
+      triggerRef.current?.focus();
+    } else if (e.key === 'Tab') {
       setOpen(false);
       setQuery('');
     }
@@ -102,6 +121,7 @@ export const CountrySelect: React.FC<CountrySelectProps> = ({
     <FieldShell label={label} htmlFor={controlId} required={required} error={error || (loadError ? 'Could not load the country list - refresh to try again.' : undefined)} hint={hint} className={className}>
       <div className="relative" ref={containerRef}>
         <button
+          ref={triggerRef}
           id={controlId}
           type="button"
           disabled={disabled}
@@ -152,12 +172,12 @@ export const CountrySelect: React.FC<CountrySelectProps> = ({
           </span>
         </button>
 
-        {open && (
-          <div className="absolute z-30 mt-1 w-full min-w-64 bg-white border border-gray-200 rounded-lg shadow-lg overflow-hidden dark:bg-gray-800 dark:border-gray-700 dark:shadow-black/40">
+        {open && createPortal(
+          <div ref={menuRef} style={menuStyle} className={`${FLOATING_MENU_Z} flex flex-col bg-white border border-gray-200 rounded-lg shadow-lg ring-1 ring-black/5 overflow-hidden dark:bg-gray-800 dark:border-gray-700 dark:shadow-black/40`}>
             <div className="p-2 border-b border-gray-100 dark:border-gray-700 relative">
               <Search className="w-4 h-4 text-gray-400 absolute left-4 top-1/2 -translate-y-1/2" />
               <input
-                autoFocus
+                ref={searchRef}
                 type="text"
                 value={query}
                 onChange={(e) => {
@@ -171,7 +191,7 @@ export const CountrySelect: React.FC<CountrySelectProps> = ({
                 className="w-full pl-8 pr-3 py-1.5 bg-gray-50 border border-gray-200 rounded-md text-sm text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-600 dark:bg-gray-900 dark:border-gray-700 dark:text-gray-100 dark:focus:ring-violet-500"
               />
             </div>
-            <ul id={listId} ref={listRef} role="listbox" className="max-h-64 overflow-y-auto py-1">
+            <ul id={listId} ref={listRef} role="listbox" className="min-h-0 flex-1 overflow-y-auto py-1">
               {filtered.length === 0 ? (
                 <li className="px-4 py-2 text-sm text-gray-400 dark:text-gray-500">No matching country</li>
               ) : (
@@ -197,7 +217,8 @@ export const CountrySelect: React.FC<CountrySelectProps> = ({
                 ))
               )}
             </ul>
-          </div>
+          </div>,
+          document.body,
         )}
       </div>
     </FieldShell>

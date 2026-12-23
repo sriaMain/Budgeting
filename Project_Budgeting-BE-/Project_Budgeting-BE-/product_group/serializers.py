@@ -1,11 +1,13 @@
 from decimal import Decimal
 
+from django.utils import timezone
 from rest_framework import serializers
 from .models import ProductGroup, Product_Services, QuoteItem, Quote, Tax, UnitOfMeasure
 from accounts.models import Vendor
 from core.models import GLAccount
 from client.models import Company, POC
 from client.serializers import  PointOfContactSerializer
+from .drafts import DRAFT, SUBMITTED_STATUS
 from core.app_constants import CURRENCY_CHOICES
 
 ACCOUNTING_PERMISSION = 'catalog.accounting.view'
@@ -186,6 +188,7 @@ class ProductServicesSerializer(serializers.ModelSerializer):
             'currency',
             'default_discount_percent',
             'payment_terms_days',
+            'payment_type',
             'default_engagement_type',
             'default_contract_months',
             'can_be_purchased',
@@ -216,6 +219,9 @@ class ProductServicesSerializer(serializers.ModelSerializer):
             'created_at',
             'updated_at',
         ]
+        # The Service Delivery Type picker was removed from the service form: the value is still
+        # returned for historical records but can no longer be set.
+        read_only_fields = ['service_delivery_type']
 
     @staticmethod
     def _account_label(account):
@@ -381,10 +387,12 @@ from finances.models import PurchaseOrderItem
 from Project.models import Project
 
 class QuoteSerializer(serializers.ModelSerializer):
-    items = QuoteItemSerializer(many=True, write_only=True)
+    # Optional at field level so a Draft can be saved incomplete; validate() requires
+    # them for every quote that is not a Draft (create, and submitting a draft).
+    items = QuoteItemSerializer(many=True, write_only=True, required=False)
 
     client = serializers.PrimaryKeyRelatedField(
-        queryset=Company.objects.all()
+        queryset=Company.objects.all(), allow_null=True, required=False
     )
     client_name = serializers.StringRelatedField(
         source="client", read_only=True
@@ -469,7 +477,19 @@ class QuoteSerializer(serializers.ModelSerializer):
             "total_amount",
             "total_cost",
         )
+        extra_kwargs = {
+            "quote_name": {"required": False, "allow_blank": True},
+            "date_of_issue": {"required": False, "allow_null": True},
+            "due_date": {"required": False, "allow_null": True},
+        }
 
+
+    def _is_draft_save(self, data):
+        """True when this save leaves the quote as a Draft (create as Draft, or edit a Draft)."""
+        requested = data.get("status") if isinstance(data, dict) else None
+        if self.instance is None:
+            return requested == DRAFT
+        return self.instance.status == DRAFT and requested in (None, DRAFT)
 
     def to_internal_value(self, data):
         data = data.copy()
@@ -483,7 +503,8 @@ class QuoteSerializer(serializers.ModelSerializer):
                 and i.get("quantity") not in (None, 0, "")
             ]
 
-            if cleaned:
+            # A Draft may be saved with every line removed; other quotes keep their lines.
+            if cleaned or self.instance.status == DRAFT:
                 data["items"] = cleaned
             else:
                 data.pop("items", None)
@@ -491,11 +512,41 @@ class QuoteSerializer(serializers.ModelSerializer):
         return super().to_internal_value(data)
 
 
+    def validate_due_date(self, value):
+        """End Date must be in the future: tomorrow or later (today and past dates are rejected).
+
+        Applies to a new quote, and to an edit only when the End Date itself changes - an
+        existing quote whose end date has passed can still be edited otherwise.
+        """
+        if value is None:
+            return value  # only a Draft may leave it empty - validate() checks
+        if self.instance is not None and self.instance.due_date == value:
+            return value
+        if value <= timezone.localdate():
+            raise serializers.ValidationError("End date must be a future date (tomorrow or later).")
+        return value
+
     def validate(self, data):
         
 
         instance = self.instance
         new_status = data.get("status")
+
+        # --- Drafts ------------------------------------------------------------
+        current = instance.status if instance else None
+        if new_status == DRAFT and current not in (None, DRAFT):
+            raise serializers.ValidationError(
+                {"status": "A quotation in the pipeline cannot be moved back to Draft."})
+        if current == DRAFT and new_status not in (None, DRAFT, SUBMITTED_STATUS):
+            raise serializers.ValidationError(
+                {"status": "Submit the draft first - it enters the pipeline at Opportunity."})
+        if self._is_draft_save(data):
+            # Incomplete is fine for a draft; items still go through their own validation.
+            return data
+        self._require_complete(data)
+        if current == DRAFT:
+            # Submitting a draft: no pipeline-move checks apply (it is not in the pipeline yet).
+            return data
 
         if instance and new_status:
             current = instance.status
@@ -560,6 +611,34 @@ class QuoteSerializer(serializers.ModelSerializer):
         ).exists() or obj.linked_project_id is not None
 
 	
+    def _require_complete(self, data):
+        """Everything a quote needs outside Draft - the same fields the form marks required."""
+        instance = self.instance
+
+        def value(field):
+            if field in data:
+                return data[field]
+            return getattr(instance, field, None) if instance else None
+
+        errors = {}
+        if not (value("quote_name") or "").strip():
+            errors["quote_name"] = "Enter a quote name."
+        if not value("date_of_issue"):
+            errors["date_of_issue"] = "Choose the date of issue."
+        due = value("due_date")
+        if not due:
+            errors["due_date"] = "Choose the end date."
+        elif instance is not None and instance.status == DRAFT and due <= timezone.localdate():
+            # A draft's saved end date may have passed while it waited - check again on submit.
+            errors["due_date"] = "End date must be a future date (tomorrow or later)."
+        if not value("client"):
+            errors["client"] = "Select a client."
+        has_items = bool(data.get("items")) if "items" in data else bool(instance and instance.items.exists())
+        if not has_items:
+            errors["items"] = "At least one valid item is required."
+        if errors:
+            raise serializers.ValidationError(errors)
+
     def _create_items(self, quote, items_data):
         for item in items_data:
             QuoteItem.objects.create(quote=quote, **item)
@@ -567,9 +646,9 @@ class QuoteSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         items_data = validated_data.pop("items", [])
         # A new quote is always saved as Confirmed - whatever (if anything)
-        # the client sent. Later status moves (Closed, Cancelled...) go
-        # through update() and validate() as before.
-        validated_data["status"] = "Confirmed"
+        # the client sent - except a Draft (Save Draft), which stays out of the
+        # pipeline until submitted. Later status moves go through update() and validate().
+        validated_data["status"] = DRAFT if validated_data.get("status") == DRAFT else "Confirmed"
         with transaction.atomic():
             quote = Quote.objects.create(**validated_data)
             self._create_items(quote, items_data)
@@ -805,3 +884,24 @@ class QuoteDetailSerializer(serializers.ModelSerializer):
         return Project.objects.filter(
             created_from_quotation=obj
         ).exists() or obj.linked_project_id is not None
+
+
+class DraftQuoteSerializer(serializers.ModelSerializer):
+    """One row of the Pipeline page's Drafts list (GET /quotes/drafts/)."""
+    client_id = serializers.IntegerField(allow_null=True, read_only=True)
+    client_name = serializers.StringRelatedField(source="client")
+    quote_value = serializers.DecimalField(source="total_amount", max_digits=15, decimal_places=2, read_only=True)
+    created_by = serializers.SerializerMethodField()
+    line_count = serializers.IntegerField(source="items.count", read_only=True)
+
+    class Meta:
+        model = Quote
+        fields = [
+            "quote_no", "quote_name", "client_id", "client_name", "date_of_issue", "due_date",
+            "quote_value", "currency", "status", "line_count", "created_by", "created_at", "updated_at",
+        ]
+        read_only_fields = fields
+
+    def get_created_by(self, obj):
+        user = obj.created_by
+        return (user.get_full_name() or user.username) if user else None

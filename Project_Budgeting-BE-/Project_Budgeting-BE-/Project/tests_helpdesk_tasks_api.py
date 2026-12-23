@@ -59,8 +59,10 @@ class HelpdeskTasksApiTests(ResourceTabBase):
         rows = page["results"]
         self.assertEqual([r["title"] for r in rows], ["Write spec", "Design screens", "Build API"])  # M1 by due date, then M2
         spec, design, build = rows
-        self.assertEqual(spec["assignee"], {"resource_type": "employee", "resource_code": "20000001", "resource_name": "Bob Das"})
-        self.assertEqual(build["assignee"], {"resource_type": "employee", "resource_code": "30000001", "resource_name": "Cara New"})
+        self.assertEqual(spec["assignee"], {"resource_type": "employee", "resource_code": "20000001", "resource_name": "Bob Das",
+                                            "email": "20000001@example.com"})
+        self.assertEqual(build["assignee"], {"resource_type": "employee", "resource_code": "30000001", "resource_name": "Cara New",
+                                             "email": "cara@example.com"})
         self.assertEqual(design["assignee"]["resource_type"], "freelancer")
         self.assertEqual((design["assignee"]["resource_code"], design["assignee"]["resource_name"]),
                          (self.freelancer.freelancer_code, "Fiona Free"))
@@ -118,3 +120,42 @@ class HelpdeskTasksApiTests(ResourceTabBase):
         self.t_m2.delete()
         titles = [r["title"] for r in self.get(f"/api/v1/projects/{self.project.pk}/tasks/")[1]["data"]["results"]]
         self.assertNotIn("Build API", titles)
+
+    def test_same_updated_at_ordered_by_task_id(self):
+        stamp = timezone.now() - timedelta(hours=1)
+        Task.objects.filter(project=self.project).update(modified_at=stamp)
+        ids = [r["task_id"] for r in self.get("/api/v1/tasks/")[1]["data"]["results"]]
+        self.assertEqual(ids, sorted(ids))
+        # Paging through ties gives every task exactly once.
+        paged = [r["task_id"] for p in (1, 2, 3) for r in self.get("/api/v1/tasks/", page=p, page_size=1)[1]["data"]["results"]]
+        self.assertEqual(paged, ids)
+
+    def test_project_task_list_includes_completed(self):
+        Task.objects.filter(pk=self.t_m1.pk).update(status="completed")
+        rows = self.get(f"/api/v1/projects/{self.project.pk}/tasks/")[1]["data"]["results"]
+        self.assertIn("completed", [r["status"] for r in rows])
+        self.assertEqual(len(rows), 3)
+
+    def test_project_rename_marks_its_tasks_changed(self):
+        old = timezone.now() - timedelta(days=3)
+        Task.objects.filter(project=self.project).update(modified_at=old)
+        since = (timezone.now() - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        self.project.description = "no rename"  # other edits leave the tasks alone
+        self.project.save()
+        self.assertEqual(self.get("/api/v1/tasks/", updated_since=since)[1]["data"]["count"], 0)
+
+        self.project.project_name = "Renamed Project"
+        self.project.save()
+        rows = self.get("/api/v1/tasks/", updated_since=since)[1]["data"]["results"]
+        self.assertEqual(len(rows), 3)
+        self.assertEqual({r["project_name"] for r in rows}, {"Renamed Project"})
+
+    def test_milestone_rename_marks_its_tasks_changed(self):
+        Task.objects.filter(project=self.project).update(modified_at=timezone.now() - timedelta(days=3))
+        since = (timezone.now() - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.m1.name = "Discovery"
+        self.m1.save()
+        rows = self.get("/api/v1/tasks/", updated_since=since)[1]["data"]["results"]
+        self.assertEqual(sorted(r["title"] for r in rows), ["Design screens", "Write spec"])  # m1's tasks only
+        self.assertEqual({r["milestone_name"] for r in rows}, {"Discovery"})

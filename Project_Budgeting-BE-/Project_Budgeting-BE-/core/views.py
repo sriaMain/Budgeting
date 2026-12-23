@@ -10,6 +10,7 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from .models import CallCenter, ProfitCenter, GLAccount, Notification
 from .serializers import CallCenterSerializer, ProfitCenterSerializer, GLAccountSerializer, NotificationSerializer
 from .email_service import send_email
+from accounts.permissions import IsAccountAdmin
 
 logger = logging.getLogger("core.email")
 
@@ -91,14 +92,23 @@ class TestEmailAPIView(APIView):
     POST -> actually sends a test email through that backend, so delivery
             can be confirmed end-to-end without needing to trigger a real
             onboarding/invoice/invite email.
+
+    Admins only: it sends from the company mailbox to any address. Responses name
+    the server and sender, never the SMTP username's password; a failure is a
+    short code and explanation (myproject/email_backend.describe_email_error).
     """
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsAuthenticated, IsAccountAdmin]
     authentication_classes = [JWTAuthentication]
 
     def get(self, request):
         return Response({
             "email_backend": settings.EMAIL_BACKEND,
+            "email_host": settings.EMAIL_HOST,
+            "email_port": settings.EMAIL_PORT,
+            "email_use_tls": settings.EMAIL_USE_TLS,
+            "email_use_ssl": settings.EMAIL_USE_SSL,
             "default_from_email": settings.DEFAULT_FROM_EMAIL,
+            "credentials_configured": bool(settings.EMAIL_HOST_USER and settings.EMAIL_HOST_PASSWORD),
         })
 
     def post(self, request):
@@ -120,9 +130,11 @@ class TestEmailAPIView(APIView):
                 ),
             )
         except Exception as exc:
-            logger.exception("Test email failed | to=%s", to)
+            from myproject.email_backend import describe_email_error
+            code, message = describe_email_error(exc)
+            logger.warning("Test email failed (%s).", code)
             return Response(
-                {"error": "Failed to send test email.", "detail": str(exc)},
+                {"error": "Failed to send test email.", "code": code, "detail": message},
                 status=status.HTTP_502_BAD_GATEWAY
             )
 
@@ -140,7 +152,8 @@ class NotificationListAPIView(APIView):
     existing email tasks fire from (vendor approvals, task assignment, etc.)
     - see core/notifications.py.
 
-    GET /notifications/?unread_only=true&limit=20
+    GET /notifications/?unread_only=true&limit=20&offset=0&module=vendor
+    (offset/total/module serve the "View all" page; the bell uses limit only.)
     """
     permission_classes = [IsAuthenticated]
     authentication_classes = [JWTAuthentication]
@@ -151,13 +164,25 @@ class NotificationListAPIView(APIView):
         except (TypeError, ValueError):
             limit = 20
         limit = max(1, min(limit, 100))
+        try:
+            offset = max(0, int(request.query_params.get("offset", 0)))
+        except (TypeError, ValueError):
+            offset = 0
 
-        queryset = Notification.objects.filter(recipient=request.user)
+        queryset = Notification.objects.filter(recipient=request.user).select_related("actor").order_by("-created_at", "-id")
         if str(request.query_params.get("unread_only", "")).lower() == "true":
             queryset = queryset.filter(is_read=False)
+        module = (request.query_params.get("module") or "").strip()
+        if module:
+            # "vendor" covers the older vendor_approval rows too.
+            modules = ["vendor", "vendor_approval"] if module == "vendor" else [module]
+            queryset = queryset.filter(category__in=modules)
 
         return Response({
-            "results": NotificationSerializer(queryset[:limit], many=True).data,
+            "results": NotificationSerializer(queryset[offset:offset + limit], many=True).data,
+            "total": queryset.count(),
+            "offset": offset,
+            "limit": limit,
             "unread_count": Notification.objects.filter(recipient=request.user, is_read=False).count(),
         })
 

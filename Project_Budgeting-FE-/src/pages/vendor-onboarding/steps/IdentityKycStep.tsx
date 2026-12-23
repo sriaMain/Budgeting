@@ -2,7 +2,7 @@ import React from 'react';
 import { Info } from 'lucide-react';
 import { Checkbox } from '../../../components/Checkbox';
 import { InputField } from '../../../components/InputField';
-import { SelectField } from '../../../components/SelectField';
+import { DropdownField } from '../../../components/onboarding/DropdownField';
 import { CountrySelect } from '../../../components/onboarding/CountrySelect';
 import { FieldShell } from '../../../components/onboarding/FieldShell';
 import { PhoneInput } from '../../../components/onboarding/PhoneInput';
@@ -11,7 +11,6 @@ import { INPUT_CLASS, INPUT_ERROR_CLASS } from '../../../components/onboarding/f
 import { INCORPORATED_VENDOR_TYPES, type VendorKycValues } from '../../../schemas/vendorOnboarding.schemas';
 import { todayIso } from '../../../utils/documentStatus';
 import { vendorFieldId } from '../vendorOnboardingForm';
-import { KycReviewPanel } from '../components/ReviewerPanels';
 import type { VendorWizard } from '../components/useVendorWizard';
 
 const GRID = 'grid grid-cols-1 md:grid-cols-2 gap-x-6';
@@ -139,13 +138,13 @@ export const IdentityKycStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
               {k.msme_registered && (
                 <div className={GRID}>
                   {text('udyam_number', 'UDYAM registration number', { upper: true, placeholder: 'UDYAM-MH-01-0000001' })}
-                  <SelectField
+                  <DropdownField
                     id={vendorFieldId('kyc.msme_category')}
                     label="MSME category"
                     options={msmeCategories}
                     placeholder="Select category"
                     value={k.msme_category}
-                    onChange={(e) => patch('kyc', { msme_category: e.target.value })}
+                    onChange={(v) => patch('kyc', { msme_category: v })}
                     error={errors['kyc.msme_category']}
                   />
                 </div>
@@ -183,7 +182,6 @@ export const IdentityKycStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
           </>
         )}
       </fieldset>
-      <KycReviewPanel wiz={wiz} />
     </div>
   );
 };

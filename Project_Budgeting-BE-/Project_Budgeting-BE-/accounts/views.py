@@ -18,6 +18,7 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework.permissions import IsAuthenticated
 from django.shortcuts import get_object_or_404
 from .models import Vendor
+from .permissions import IsAccountAdmin, is_account_admin, role_names_for_frontend
 # import logging
 from .serializers import UserCreateSerializer, UserListSerializer, UserDetailSerializer,VendorSerializer
 import logging
@@ -71,6 +72,32 @@ User = get_user_model()
 
 
 
+def _refresh_cookie_kwargs():
+    """Cookie attributes for refresh_token. Production is cross-site HTTPS
+    (frontend and API on different hosts), so it needs Secure + SameSite=None;
+    local development is plain HTTP on the same site, so Lax."""
+    if settings.DEBUG:
+        return {"httponly": True, "samesite": "Lax", "path": "/"}
+    return {"httponly": True, "secure": True, "samesite": "None", "path": "/"}
+
+
+def _set_refresh_cookie(response, refresh):
+    lifetime = settings.SIMPLE_JWT["REFRESH_TOKEN_LIFETIME"]
+    response.set_cookie(
+        key="refresh_token",
+        value=str(refresh),
+        # Same lifetime as the token itself, so the browser never keeps sending
+        # a refresh token the server has already expired.
+        max_age=int(lifetime.total_seconds()),
+        **_refresh_cookie_kwargs(),
+    )
+
+
+def _clear_refresh_cookie(response):
+    kwargs = _refresh_cookie_kwargs()
+    response.delete_cookie("refresh_token", path=kwargs["path"], samesite=kwargs["samesite"])
+
+
 class LoginView(APIView):
     authentication_classes = []
     permission_classes = []
@@ -87,7 +114,7 @@ class LoginView(APIView):
         # user = {"roles": [role.role_name for role in user.roles.all()]}
         user_obj = User.objects.get(id=user_id)
         user_data = data["user"]
-        user_data["roles"] = [role.role_name for role in user_obj.roles.all()]
+        user_data["roles"] = role_names_for_frontend(user_obj)
 
         response = Response({
             "message": "Login success",
@@ -98,59 +125,52 @@ class LoginView(APIView):
             "user": data["user"]
         })
 
-        # Conditionally set cookie attributes based on environment
-        if settings.DEBUG:
-            # For local development (HTTP)
-            response.set_cookie(
-                key="refresh_token",
-                value=str(refresh),
-                httponly=True,
-                max_age=7 * 24 * 60 * 60,
-                path="/"
-            )
-        else:
-            # For production (HTTPS)
-            response.set_cookie(
-                key="refresh_token",
-                value=str(refresh),
-                httponly=True,
-                secure=True,
-                samesite="None",
-                max_age=7 * 24 * 60 * 60,
-                path="/"
-            )
-
+        _set_refresh_cookie(response, refresh)
         return response
 
 
 
 
-class LogoutView(APIView):
-    def post(self, request):
-        logout(request)  # destroys the session
-        return Response({"message": "Logged out"})
-
-
-
 class RefreshTokenCookieView(APIView):
-    # authentication_classes = []
+    """Issue a new access token from the httpOnly refresh_token cookie.
+
+    The cookie is the only credential here, so no header authentication runs:
+    a stale/expired Bearer header must not turn a valid refresh into a 401.
+    401 = no cookie, or the token is invalid/expired/blacklisted, or the
+    account is gone or inactive (the stale cookie is then cleared).
+    """
+    authentication_classes = []
     permission_classes = [AllowAny]
 
     def post(self, request):
         refresh_token = request.COOKIES.get("refresh_token")
 
         if not refresh_token:
-            return Response({"error": "Refresh token missing"}, status=401)
+            # Normal for a visitor who has not logged in yet.
+            return Response({"error": "Not logged in", "code": "refresh_missing"}, status=401)
 
         try:
             refresh = RefreshToken(refresh_token)
             user_id = refresh.payload.get('user_id')
             user = User.objects.get(id=user_id)
-        except (TokenError, User.DoesNotExist, Exception):
-            return Response({"error": "Invalid refresh token"}, status=401)
+        except (TokenError, User.DoesNotExist, ValueError, TypeError):
+            response = Response(
+                {"error": "Your session has expired. Please log in again.", "code": "refresh_invalid"},
+                status=401,
+            )
+            _clear_refresh_cookie(response)
+            return response
+
+        if not user.is_active:
+            response = Response(
+                {"error": "Your account is inactive. Please contact admin.", "code": "account_inactive"},
+                status=401,
+            )
+            _clear_refresh_cookie(response)
+            return response
 
         new_access = str(refresh.access_token)
-        roles = [role.role_name for role in user.roles.all()]
+        roles = role_names_for_frontend(user)
 
         return Response({
             "access_token": new_access,
@@ -196,10 +216,25 @@ class ResetPasswordView(APIView):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
     
 class LogoutView(APIView):
+    """Log out: blacklist the refresh token (if any) and clear its cookie.
+
+    Open to unauthenticated calls on purpose - logging out must still work
+    when the access token has already expired - and it only ever revokes the
+    caller's own cookie.
+    """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
     def post(self, request):
+        refresh_token = request.COOKIES.get("refresh_token")
+        if refresh_token:
+            try:
+                RefreshToken(refresh_token).blacklist()
+            except (TokenError, AttributeError, ValueError, TypeError):
+                pass  # already invalid/expired - nothing to revoke
         response = Response({"message": "Logged out"}, status=200)
         response.delete_cookie("access_token")
-        response.delete_cookie("refresh_token")
+        _clear_refresh_cookie(response)
         return response
 
 
@@ -217,8 +252,10 @@ class UserCreateView(APIView):
     API endpoint for creating new users with profile pictures.
     """
     parser_classes = [JSONParser, MultiPartParser, FormParser]
-    # parser_classes = [MultiPartParser, FormParser]
-    permission_classes = [AllowAny]
+    # Admin only: there is no public sign-up - accounts are created by an admin
+    # (or by HRMS sync when an admin grants an employee access).
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated, IsAccountAdmin]
 
     def post(self, request):  # FIXED: Added 'd' to 'def'
         serializer = UserCreateSerializer(data=request.data)
@@ -236,6 +273,9 @@ class UserCreateView(APIView):
                     "message": "User created successfully.",
                     "user_id": user.id,
                     "email": user.email,
+                    # Whether the mail server accepted the welcome email (login details).
+                    "welcome_email_sent": getattr(serializer, "welcome_email_sent", False),
+                    "welcome_email_error": getattr(serializer, "welcome_email_error", None),
                     "profile_picture": user.profile_picture.url if user.profile_picture else None
                 },
                 status=status.HTTP_201_CREATED,
@@ -265,7 +305,9 @@ class UserCreateView(APIView):
             )
 class UserListView(APIView):
     CACHE_TIMEOUT = 120 
-    permission_classes = [AllowAny]
+    # Any logged-in user: the profile page and the task-assignee pickers read this list.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
 
     def get(self, request):
         try:
@@ -324,7 +366,11 @@ class UserListView(APIView):
                 status=500,
             )
 class UserDetailVieW(APIView):
-    permission_classes = [AllowAny]
+    # Read: any logged-in user. Edit: an admin, or the user on their own profile
+    # (never their own roles / active flag). Deactivate: admin only.
+    authentication_classes = [JWTAuthentication]
+    permission_classes = [IsAuthenticated]
+    ADMIN_ONLY_FIELDS = ("roles", "is_active", "is_staff", "is_superuser")
 
     def get(self, request, id):
 
@@ -354,6 +400,16 @@ class UserDetailVieW(APIView):
     
 
     def put(self, request, id):
+        admin = is_account_admin(request.user)
+        if not admin:
+            if request.user.id != id:
+                return Response({"error": "Only an administrator can edit other users."}, status=403)
+            blocked = [f for f in self.ADMIN_ONLY_FIELDS if f in request.data]
+            if blocked:
+                return Response(
+                    {"error": "Only an administrator can change these fields.", "fields": blocked},
+                    status=403,
+                )
         try:
             user = User.objects.get(id=id)
         except User.DoesNotExist:
@@ -416,6 +472,10 @@ class UserDetailVieW(APIView):
             return Response({"error": "Internal server error", "details": str(e)}, status=500)
     
     def delete(self, request, id):
+        if not is_account_admin(request.user):
+            return Response({"error": "Only an administrator can deactivate users."}, status=403)
+        if request.user.id == id:
+            return Response({"error": "You cannot deactivate your own account."}, status=400)
         try:
             user = User.objects.get(id=id)
             user.is_active = False
@@ -620,7 +680,7 @@ class VendorChoicesAPIView(APIView):
     def get(self, request):
         vendor_types = [
             {"value": key, "label": label}
-            for key, label in Vendor.VENDOR_TYPE_CHOICES
+            for key, label in Vendor.SELECTABLE_VENDOR_TYPE_CHOICES
         ]
 
         return Response({

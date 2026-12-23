@@ -24,13 +24,13 @@ export const VENDOR_WIZARD_STEPS: VendorWizardStepMeta[] = [
   { key: 'banking', serverStep: 'banking', title: 'Banking', description: 'Bank account for payments' },
   { key: 'commercial', serverStep: 'commercial', title: 'Commercial', description: 'Contract, currency and payment terms' },
   { key: 'documents', serverStep: 'documents', title: 'KYC Documents', description: 'Identity, registration and bank proofs' },
-  { key: 'review', serverStep: 'approved', title: 'Review & Submit', description: 'Check everything and submit for approval' },
+  { key: 'review', serverStep: 'approved', title: 'Review & Submit', description: 'Check everything and submit to complete onboarding' },
 ];
 
 /** The backend's steps, as the list page's process panel shows them. */
 export const VENDOR_ONBOARDING_STEPS: { key: VendorOnboardingStepKey; title: string; description: string }[] = [
   ...VENDOR_WIZARD_STEPS.filter((s) => s.key !== 'review').map((s) => ({ key: s.serverStep, title: s.title, description: s.description })),
-  { key: 'approved', title: 'Approved', description: 'Ready for projects, POs and invoices' },
+  { key: 'approved', title: 'Completed', description: 'Ready for projects, POs and invoices' },
 ];
 
 export const wizardStepForServerStep = (step: VendorOnboardingStepKey | string | null | undefined): VendorWizardStepKey => {

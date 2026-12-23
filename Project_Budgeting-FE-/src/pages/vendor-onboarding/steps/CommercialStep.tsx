@@ -2,7 +2,7 @@ import React from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Checkbox } from '../../../components/Checkbox';
 import { InputField } from '../../../components/InputField';
-import { SelectField } from '../../../components/SelectField';
+import { DropdownField } from '../../../components/onboarding/DropdownField';
 import { FormSection } from '../../../components/onboarding/OnboardingWizard';
 import type { VendorCommercialValues } from '../../../schemas/vendorOnboarding.schemas';
 import type { Choice } from '../../../types/vendorOnboarding.types';
@@ -31,13 +31,13 @@ export const CommercialStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
     />
   );
   const select = (key: keyof VendorCommercialValues, label: string, options: Choice[], placeholder: string) => (
-    <SelectField
+    <DropdownField
       id={vendorFieldId(`commercial.${key}`)}
       label={label}
       options={withCurrent(options, String(c[key] ?? ''))}
       placeholder={placeholder}
       value={String(c[key] ?? '')}
-      onChange={(e) => patch('commercial', { [key]: e.target.value })}
+      onChange={(v) => patch('commercial', { [key]: v })}
       error={errors[`commercial.${key}`]}
     />
   );

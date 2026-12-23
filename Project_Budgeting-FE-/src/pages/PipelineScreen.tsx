@@ -1,11 +1,12 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
-import { Plus, SlidersHorizontal } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { FilePen, Plus, SlidersHorizontal } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { DragDropContext, type DropResult } from '@hello-pangea/dnd';
 import { Layout } from '../components/Layout';
 import { PipelineStatistics } from '../components/PipelineStatistics';
 import { PipelineStage } from '../components/PipelineStage';
 import { ErrorState } from '../components/ErrorState';
+import { DraftQuotesPanel } from '../components/DraftQuotesPanel';
 import type { PipelineData, Quote, PipelineStage as StageType } from '../types/pipeline.types';
 import axiosInstance from '../utils/axiosInstance';
 import { toast } from 'react-hot-toast';
@@ -31,6 +32,11 @@ export default function PipelineScreen({
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [visibleCounts, setVisibleCounts] = useState<Record<string, number>>({});
+
+  // Drafts view (?view=drafts): saved drafts, kept apart from the stage board and its totals.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const showDrafts = searchParams.get('view') === 'drafts';
+  const toggleDrafts = () => setSearchParams(showDrafts ? {} : { view: 'drafts' }, { replace: true });
 
   // Filter state
   const [showFilterDropdown, setShowFilterDropdown] = useState(false);
@@ -69,43 +75,42 @@ export default function PipelineScreen({
     return () => window.removeEventListener('resize', measure);
   }, [pipelineData, selectedStatuses.length]);
 
-  const loadPipelineData = async () => {
-    try {
-      setIsLoading(true);
-      setError(null);
-
-      const response = await axiosInstance.get('/pipeline-data/');
-
-      if (response.status === 200 && response.data) {
-        // Normalize stats keys from backend to frontend expected shape
-        const rawStats = response.data.stats || {};
-        const normalizedStats = {
-          total_quotes: rawStats.total_quotes ?? 0,
-          average_quote: rawStats.average_quote ?? 0,
-          total_sum: rawStats.total_sum ?? rawStats.revenue ?? 0,
-          total_margin: rawStats.total_margin ?? rawStats.expected_profit ?? 0,
-          avg_margin_percentage: rawStats.avg_margin_percentage,
-        };
-
-        const normalizedData = {
-          ...response.data,
-          stats: normalizedStats
-        };
-
-        setPipelineData(normalizedData);
-      } else {
-        throw new Error('Invalid response from server');
-      }
-    } catch (err) {
-      console.error('Failed to load pipeline data:', err);
-      setError('Failed to load pipeline data. Please try again.');
-    } finally {
-      setIsLoading(false);
+  // Fetch + normalise; callers set the state (so the mount effect only sets it after the reply).
+  const fetchPipelineData = async (): Promise<PipelineData> => {
+    const response = await axiosInstance.get('/pipeline-data/');
+    if (response.status !== 200 || !response.data) {
+      throw new Error('Invalid response from server');
     }
+    // Normalize stats keys from backend to frontend expected shape
+    const rawStats = response.data.stats || {};
+    const normalizedStats = {
+      total_quotes: rawStats.total_quotes ?? 0,
+      average_quote: rawStats.average_quote ?? 0,
+      total_sum: rawStats.total_sum ?? rawStats.revenue ?? 0,
+      total_margin: rawStats.total_margin ?? rawStats.expected_profit ?? 0,
+      avg_margin_percentage: rawStats.avg_margin_percentage,
+    };
+    return { ...response.data, stats: normalizedStats };
+  };
+
+  const applyPipelineResult = (request: Promise<PipelineData>) =>
+    request
+      .then(data => setPipelineData(data))
+      .catch(err => {
+        console.error('Failed to load pipeline data:', err);
+        setError('Failed to load pipeline data. Please try again.');
+      })
+      .finally(() => setIsLoading(false));
+
+  // Retry, and refresh after a draft is submitted or deleted.
+  const loadPipelineData = () => {
+    setIsLoading(true);
+    setError(null);
+    return applyPipelineResult(fetchPipelineData());
   };
 
   useEffect(() => {
-    loadPipelineData();
+    applyPipelineResult(fetchPipelineData());
   }, []);
 
   const handleQuoteClick = (quote: Quote) => {
@@ -243,11 +248,28 @@ export default function PipelineScreen({
           <h1 className="text-2xl font-semibold text-gray-900 dark:text-white">Pipeline</h1>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleDrafts}
+              aria-pressed={showDrafts}
+              className={`inline-flex h-10 items-center gap-2 rounded-md border px-3.5 text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-teal-600 ${showDrafts
+                ? 'border-teal-700 bg-teal-50 text-teal-800 dark:border-violet-400 dark:bg-gray-800 dark:text-violet-200'
+                : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-200 dark:hover:bg-gray-800'}`}
+            >
+              <FilePen size={16} aria-hidden="true" />
+              <span>Drafts</span>
+              {(pipelineData?.draft_count ?? 0) > 0 && (
+                <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-gray-200 px-1.5 text-xs font-semibold tabular-nums text-gray-700 dark:bg-gray-700 dark:text-gray-200">
+                  {pipelineData?.draft_count}
+                </span>
+              )}
+            </button>
+
             <div className="relative filter-dropdown-container">
               <button
                 type="button"
                 onClick={handleFilterClick}
-                disabled={!pipelineData}
+                disabled={!pipelineData || showDrafts}
                 aria-haspopup="true"
                 aria-expanded={showFilterDropdown}
                 aria-controls="pipeline-filter-menu"
@@ -308,7 +330,9 @@ export default function PipelineScreen({
           </div>
         </header>
 
-        {isLoading && !pipelineData ? (
+        {showDrafts ? (
+          <DraftQuotesPanel onChanged={loadPipelineData} />
+        ) : isLoading && !pipelineData ? (
           <div role="status" aria-label="Loading pipeline" className="space-y-6">
             <div className="grid grid-cols-1 gap-4 min-[360px]:grid-cols-2 min-[1024px]:grid-cols-4">
               {[0, 1, 2, 3].map(i => <div key={i} className="h-[104px] animate-pulse rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900" />)}

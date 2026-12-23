@@ -3,6 +3,7 @@ import toast from 'react-hot-toast';
 import { Loader2, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { BankDetailsFields } from '../../components/onboarding/BankDetailsFields';
 import { FieldShell } from '../../components/onboarding/FieldShell';
+import { DropdownField } from '../../components/onboarding/DropdownField';
 import { INPUT_CLASS, INPUT_ERROR_CLASS } from '../../components/onboarding/fieldStyles';
 import type { BankFormValue } from '../../components/onboarding/bankForm';
 import { useCountryConfig } from '../../hooks/useCountries';
@@ -62,19 +63,16 @@ export const FreelancerPaymentFields: React.FC<PaymentFieldsProps> = ({
   return (
     <div className="space-y-2">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
-        <FieldShell label="Payment method" htmlFor={`${idPrefix}-payment_method`} error={errors.payment_method}>
-          <select
-            id={`${idPrefix}-payment_method`}
-            value={method}
-            disabled={disabled}
-            onChange={(e) => onMethodChange(e.target.value)}
-            aria-invalid={!!errors.payment_method}
-            className={`${INPUT_CLASS} ${errors.payment_method ? INPUT_ERROR_CLASS : ''}`}
-          >
-            <option value="">Select how you want to be paid</option>
-            {paymentMethods.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
-          </select>
-        </FieldShell>
+        <DropdownField
+          id={`${idPrefix}-payment_method`}
+          label="Payment method"
+          value={method}
+          onChange={onMethodChange}
+          options={paymentMethods}
+          placeholder="Select how you want to be paid"
+          error={errors.payment_method}
+          disabled={disabled}
+        />
         {onPaymentTermsChange && (
           <FieldShell label="Payment terms" htmlFor={`${idPrefix}-payment_terms`} optional hint="Internal - e.g. Net 15. Not shown to the freelancer.">
             <input

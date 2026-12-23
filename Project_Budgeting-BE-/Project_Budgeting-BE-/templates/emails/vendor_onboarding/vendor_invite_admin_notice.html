@@ -1,0 +1,24 @@
+{% extends "emails/vendor_onboarding/_layout.html" %}
+
+{% block title %}{% if invite_sent %}Vendor Invitation Sent{% else %}Vendor Invitation Not Delivered{% endif %} – {{ vendor_name }}{% endblock %}
+{% block preheader %}{% if invite_sent %}The onboarding invitation was sent to {{ vendor_email }}.{% else %}The onboarding invitation to {{ vendor_email }} could not be sent.{% endif %}{% endblock %}
+{% block heading %}{% if invite_sent %}Vendor Invitation Sent{% else %}Vendor Invitation Not Delivered{% endif %}{% endblock %}
+
+{% block body %}
+<p style="margin:0 0 16px;">Hello {{ admin_name }},</p>
+{% if invite_sent %}
+<p style="margin:0 0 16px;">The vendor onboarding invitation for <strong>{{ vendor_name }}</strong> was created and accepted for delivery to <strong>{{ vendor_email }}</strong>.</p>
+<p style="margin:0 0 16px;">If that address does not exist, the mail server returns a "not delivered" notice to the sending mailbox. Check the address and use Resend Invitation with the corrected email.</p>
+{% else %}
+<p style="margin:0 0 16px;">The vendor onboarding invitation for <strong>{{ vendor_name }}</strong> was created, but the email to <strong>{{ vendor_email }}</strong> could not be sent.</p>
+{% if send_error %}<p style="margin:0 0 16px;">Reason: {{ send_error }}</p>{% endif %}
+<p style="margin:0 0 16px;">The vendor record is kept. Fix the problem, then use Resend Invitation.</p>
+{% endif %}
+
+{% include "emails/vendor_onboarding/_vendor_info_card.html" %}
+
+<p style="text-align:center;margin:20px 0 8px;">
+  <a href="{{ admin_review_url }}" style="display:inline-block;background-color:#2563eb;color:#ffffff;text-decoration:none;padding:11px 26px;border-radius:6px;font-weight:700;font-size:14px;font-family:Arial,Helvetica,sans-serif;">View vendor</a>
+</p>
+<p style="margin:16px 0 0;font-size:12px;color:#6b7280;">For security, this copy does not include the vendor's personal onboarding link.</p>
+{% endblock %}

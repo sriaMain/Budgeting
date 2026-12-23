@@ -25,6 +25,8 @@ import {
 import {
   ADDRESS_FIELD,
   BANK_FIELD,
+  COMPLETABLE_STEPS,
+  POC_REQUIRED_MESSAGE,
   WIZARD_STEP_ORDER,
   buildClientForm,
   changedPayload,
@@ -41,6 +43,7 @@ import {
   type ClientFormState,
   type FieldErrors,
   type ValidationContext,
+  withCompletedStep,
 } from '../pages/client-onboarding/clientForm';
 import {
   AddressStep,
@@ -301,16 +304,17 @@ const ClientKycWizard: React.FC<ClientKycDrawerProps> = ({
     toast.error(apiError.message);
   };
 
-  /** Creates the client or PATCHes the changed fields. Returns the saved client, or null on failure. */
-  const persist = async (): Promise<Client | null> => {
+  /** Creates the client or PATCHes the changed fields (plus `extra`, e.g. the finished steps).
+   * Returns the saved client, or null on failure. */
+  const persist = async (extra: Record<string, unknown> = {}): Promise<Client | null> => {
     try {
       if (!record) {
-        const created = await createClient(createPayload(form, bankConfig));
+        const created = await createClient({ ...createPayload(form, bankConfig), ...extra });
         applySaved(created);
         toast.success('Client saved as a draft - continue with the next steps');
         return created;
       }
-      const payload = changedPayload(form, baseline, bankConfig);
+      const payload = { ...changedPayload(form, baseline, bankConfig), ...extra };
       if (Object.keys(payload).length === 0) return record;
       const updated = await updateClient(record.id, payload);
       applySaved(updated);
@@ -328,6 +332,13 @@ const ClientKycWizard: React.FC<ClientKycDrawerProps> = ({
   };
 
   const stepIndex = WIZARD_STEP_ORDER.indexOf(step);
+  // Steps finished with Save & next (saved on the client, so they survive Save draft / reopening).
+  const completedSteps = record?.completed_onboarding_steps ?? [];
+  /** Payload that marks `key` finished - nothing when it already is. */
+  const completing = (key: WizardStepKey) =>
+    COMPLETABLE_STEPS.includes(key) && !completedSteps.includes(key)
+      ? { completed_onboarding_steps: withCompletedStep(completedSteps, key) }
+      : {};
 
   const handleSaveDraft = async () => {
     setBanner(null);
@@ -386,25 +397,38 @@ const ClientKycWizard: React.FC<ClientKycDrawerProps> = ({
   const handleNext = async () => {
     const next = WIZARD_STEP_ORDER[stepIndex + 1];
     if (!next) return;
-    if (readOnly || step === 'documents' || step === 'review') {
-      if (step === 'documents' && record && documentProblems(slots, documents ?? []).length) {
+    if (readOnly || step === 'review') {
+      goTo(next);
+      return;
+    }
+    if (step === 'documents') {
+      if (record && documentProblems(slots, documents ?? []).length) {
         toast('Some required documents are still missing - you can upload them before submitting.', { icon: '⚠️' });
+      }
+      if (record && !completedSteps.includes('documents')) {
+        setBusy('saving');
+        const saved = await persist(completing('documents'));
+        setBusy(null);
+        if (!saved) return;
       }
       goTo(next);
       return;
     }
     setBanner(null);
-    const found = {
+    const found: FieldErrors = {
       ...validateAll(form, ctx, 'draft'),
       ...(record ? {} : validateStep('basic', form, ctx, 'full')),
       ...validateStep(step, form, ctx, 'full'),
     };
+    // A point of contact is mandatory to finish Basic Information (contacts are saved against
+    // the client, so "Add POC" saves the client first).
+    if (step === 'basic' && clientPocs.length === 0) found.pocs = POC_REQUIRED_MESSAGE;
     if (Object.keys(found).length) {
       showErrors(found, 'Complete the highlighted fields to continue.');
       return;
     }
     setBusy('saving');
-    const saved = await persist();
+    const saved = await persist(completing(step));
     setBusy(null);
     if (saved) {
       setErrors({});
@@ -473,10 +497,14 @@ const ClientKycWizard: React.FC<ClientKycDrawerProps> = ({
     if (key) addIssue(key, message);
   });
   if (!record) addIssue('documents', 'Save the client to upload its KYC documents');
+  if (clientPocs.length === 0) addIssue('basic', POC_REQUIRED_MESSAGE);
 
+  // Green tick only for a step finished with Save & next that still has nothing to fix - never
+  // just because it is visible, optional or was navigated to.
   const stateFor = (key: WizardStepKey): WizardStepState => {
     if (Object.keys(errors).some((f) => stepForField(f, slotCategories) === key)) return 'error';
     if (key === 'review') return record && (record.kyc_status === 'submitted' || record.kyc_status === 'verified') ? 'complete' : 'incomplete';
+    if (!completedSteps.includes(key)) return 'incomplete';
     if (key === 'documents') return record && documents && docProblems.length === 0 ? 'complete' : 'incomplete';
     return stepIssues[key]?.length ? 'incomplete' : 'complete';
   };
@@ -566,7 +594,11 @@ const ClientKycWizard: React.FC<ClientKycDrawerProps> = ({
                   pocs={clientPocs}
                   readOnly={readOnly}
                   initialEdit={pocIntent}
-                  onSaved={(saved) => onPocSaved?.(saved)}
+                  error={errors.pocs}
+                  onSaved={(saved) => {
+                    clearErrors(['pocs']);
+                    onPocSaved?.(saved);
+                  }}
                   onSaveClient={saveClientForContacts}
                 />
               }

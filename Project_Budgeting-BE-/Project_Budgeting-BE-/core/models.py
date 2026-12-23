@@ -12,9 +12,12 @@ class Notification(models.Model):
 
     CATEGORY_CHOICES = [
         ("vendor_approval", "Vendor Approval"),
+        ("vendor", "Vendor"),
         ("freelancer", "Freelancer"),
         ("task", "Task"),
         ("project", "Project"),
+        ("quotation", "Quotation"),
+        ("client", "Client"),
         ("finance", "Finance"),
         ("general", "General"),
     ]
@@ -28,6 +31,14 @@ class Notification(models.Model):
     # Frontend route to open when clicked, e.g. "/vendors/approvals" or
     # "/projects/42". Left blank when there's nowhere specific to send them.
     link = models.CharField(max_length=255, blank=True)
+    # What happened (e.g. "created", "submitted", "approved"), who did it and which record it is
+    # about - `category` is the module. Blank/null on rows created before these were added.
+    action = models.CharField(max_length=40, blank=True, default="")
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="notifications_sent",
+    )
+    object_id = models.CharField(max_length=64, blank=True, default="")
     is_read = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 

@@ -45,6 +45,8 @@ export interface PipelineStats {
 export interface PipelineData {
   stats: PipelineStats;
   stages: StageColumn[];
+  /** Saved drafts the user can see - shown on the Drafts button; never part of stats/stages. */
+  draft_count?: number;
 }
 
 export interface QuoteFormData {

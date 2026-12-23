@@ -455,7 +455,33 @@ def approval_issues(freelancer, *, bank=_UNSET, documents=None) -> list:
     return issues
 
 
-def step_completion(issues) -> dict:
-    """{step: True when the step has no open issue} for the list cards."""
+# Past submission: every step passed the submit checks, so all count as done (review included).
+_IN_PROGRESS_STATUSES = ("draft", "invited", "onboarding", "changes_requested")
+
+
+def completed_steps(freelancer, issues) -> list:
+    """The steps that show a green tick, in order: completed with Save & Next and still free
+    of open submission issues. Once submitted, every step - plus "review" - is complete."""
+    if freelancer.status not in _IN_PROGRESS_STATUSES:
+        return list(STEP_KEYS) + ["review"]
     open_steps = {issue["step"] for issue in issues}
-    return {step: step not in open_steps for step in STEP_KEYS}
+    stored = set(freelancer.completed_onboarding_steps or [])
+    return [step for step in STEP_KEYS if step in stored and step not in open_steps]
+
+
+def clean_completed_steps(value, current=()) -> list:
+    """Validates a submitted list of step keys and merges it with what is already stored
+    (a save never un-completes a step; a tick also needs the step's data to stay valid)."""
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("Send a list of step keys.")
+    unknown = [v for v in value if v not in STEP_KEYS]
+    if unknown:
+        raise ValueError(f"Unknown onboarding step: {', '.join(map(str, unknown))}.")
+    merged = set(current or []) | set(value)
+    return [step for step in STEP_KEYS if step in merged]
+
+
+def step_completion(freelancer, issues) -> dict:
+    """{step: True when it has a green tick} for the list cards."""
+    done = set(completed_steps(freelancer, issues))
+    return {step: step in done for step in STEP_KEYS}

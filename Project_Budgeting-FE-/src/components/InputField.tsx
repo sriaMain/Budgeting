@@ -1,7 +1,8 @@
 import { Eye, EyeOff } from 'lucide-react';
 import React, { forwardRef } from 'react';
 import { useState } from 'react';
-import { useFieldDensity, COMPACT_LABEL, COMPACT_FIELD_PADDING } from './fieldDensity';
+import { useFieldDensity, COMPACT_LABEL, COMPACT_INPUT, COMPACT_INPUT_ERROR } from './fieldDensity';
+import { MODAL_INPUT_CLASS, MODAL_LABEL_CLASS } from './onboarding/fieldStyles';
 
 interface InputFieldProps extends React.InputHTMLAttributes<HTMLInputElement> {
   label?: string;
@@ -22,11 +23,15 @@ export const InputField = forwardRef<HTMLInputElement, InputFieldProps>(
   const isPasswordType = type === 'password';
   const inputType = isPasswordType ? (showPassword ? 'text' : 'password') : type;
     const inputId = id || (label ? label.toLowerCase().replace(/\s+/g, '-') : undefined);
-    const compact = useFieldDensity() === 'compact';
-    const labelClass = labelClassName || (compact ? COMPACT_LABEL : undefined);
+    const density = useFieldDensity();
+    const compact = density === 'compact';
+    const modal = density === 'modal';
+    const labelClass = labelClassName || (compact ? COMPACT_LABEL : modal ? MODAL_LABEL_CLASS : undefined);
+    // Modal and compact fields share the bordered control's error style; modal only swaps the base.
+    const boxedInput = compact ? COMPACT_INPUT : modal ? MODAL_INPUT_CLASS : null;
     
     return (
-      <div className="w-full mb-5">
+      <div className={modal ? 'w-full' : 'w-full mb-5'}>
 
           {label && (
         <label
@@ -43,7 +48,7 @@ export const InputField = forwardRef<HTMLInputElement, InputFieldProps>(
             ref={ref}
             id={inputId}
              type={inputType}
-            className={`
+            className={boxedInput ? `${boxedInput} ${error ? COMPACT_INPUT_ERROR : ''} ${endIcon || (isPasswordType && togglePassword) ? 'pr-12' : ''} ${className}` : `
               w-full px-4 py-3.5
               bg-input-bg dark:bg-gray-800
               text-gray-900 dark:text-gray-100
@@ -55,7 +60,6 @@ export const InputField = forwardRef<HTMLInputElement, InputFieldProps>(
               disabled:opacity-50 disabled:cursor-not-allowed
               ${error ? 'ring-2 ring-red-500 bg-red-50 dark:bg-red-950/40' : ''}
               ${endIcon ? 'pr-12' : ''}
-              ${compact && !className ? COMPACT_FIELD_PADDING : ''}
               ${className}
             `}
             aria-invalid={!!error}
@@ -87,7 +91,7 @@ export const InputField = forwardRef<HTMLInputElement, InputFieldProps>(
         {error && (
           <p
             id={`${inputId}-error`}
-            className="mt-1.5 text-sm text-red-600 flex items-center gap-1 animate-fadeIn dark:text-red-400"
+            className={`mt-1.5 ${boxedInput ? 'text-xs font-medium' : 'text-sm'} text-red-600 flex items-center gap-1 animate-fadeIn dark:text-red-400`}
             role="alert"
           >
             {error}

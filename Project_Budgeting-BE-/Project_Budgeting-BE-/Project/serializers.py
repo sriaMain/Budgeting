@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, time as dt_time
 from decimal import Decimal
 from rest_framework import serializers
 from .models import (Project, ProjectBudget, BudgetLine, Milestone, ResourceAssignment, Task, Timesheet,
@@ -842,6 +842,7 @@ class ProjectCreateSerializer(serializers.ModelSerializer):
         fields = (
             'status',
             'project_no',
+            'project_code',
             'project_name',
             'project_type',
             # Client project (from a quotation) or Internal project (no quotation) - see Project.
@@ -859,6 +860,7 @@ class ProjectCreateSerializer(serializers.ModelSerializer):
             'gl_account',
             'poc_type',
             'poc_id',
+            'client_poc',
             'created_from_quotation',
             'budget',
             # Project Financial Management: engagement/billing model.
@@ -943,6 +945,16 @@ class ProjectCreateSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({
                 "client": "This client is not yet approved for project creation."
             })
+
+        # 🔹 Client POC must be a contact of the project's client. Changing the client without
+        # choosing a new contact clears the old one (it belongs to the previous client).
+        if 'client' in data or 'client_poc' in data:
+            project_client = data['client'] if 'client' in data else getattr(self.instance, 'client', None)
+            poc = data['client_poc'] if 'client_poc' in data else getattr(self.instance, 'client_poc', None)
+            if poc is not None and (project_client is None or poc.company_id != project_client.pk):
+                if 'client_poc' in data:
+                    raise serializers.ValidationError({"client_poc": "Choose a contact of the selected client."})
+                data['client_poc'] = None
 
         # =============================
         # 🔹 INTERNAL PROJECT (project_category='internal') - its own rules; the client /
@@ -1216,6 +1228,7 @@ class ProjectListSerializer(serializers.ModelSerializer):
         read_only=True
     )
     contacts=serializers.SerializerMethodField()
+    client_poc_name = serializers.CharField(source='client_poc.poc_name', read_only=True, default=None)
     call_center_name = serializers.CharField(source='call_center.name', read_only=True, default=None)
     profit_center_name = serializers.CharField(source='profit_center.name', read_only=True, default=None)
     gl_account_name = serializers.CharField(source='gl_account.name', read_only=True, default=None)
@@ -1227,6 +1240,7 @@ class ProjectListSerializer(serializers.ModelSerializer):
         model = Project
         fields = (
             'project_no',
+            'project_code',
             'project_name',
             'project_type',
             'project_category',
@@ -1243,6 +1257,8 @@ class ProjectListSerializer(serializers.ModelSerializer):
             'invoices',
             'client',
             'company_name',
+            'client_poc',
+            'client_poc_name',
             'contacts',
             'call_center',
             'call_center_name',
@@ -1299,6 +1315,19 @@ class ProjectListSerializer(serializers.ModelSerializer):
         return PointOfContactSerializer(pocs, many=True).data
     
 
+# Due time given to a task created or edited without one: the end of its due date.
+DEFAULT_TASK_DUE_TIME = dt_time(23, 59)
+
+
+class OptionalTimeField(serializers.TimeField):
+    """Optional time: blank ('' / spaces) means "not given" (None) instead of a format error."""
+
+    def validate_empty_values(self, data):
+        if isinstance(data, str) and not data.strip():
+            data = None
+        return super().validate_empty_values(data)
+
+
 class TaskSerializer(serializers.ModelSerializer):
     # End date maps to the existing due_date column for backwards-compatible data.
     end_date = serializers.DateField(source="due_date", required=False, allow_null=True)
@@ -1310,6 +1339,19 @@ class TaskSerializer(serializers.ModelSerializer):
         required=False,
         allow_null=True
     )
+    # Assign by the user's registered email instead of `assigned_to` (resolved in validate);
+    # read back as the assignee's stored email.
+    assigned_to_email = serializers.EmailField(required=False, allow_blank=True)
+    # Optional: empty / null gets DEFAULT_TASK_DUE_TIME in validate().
+    due_time = OptionalTimeField(required=False, allow_null=True)
+    assigned_by = serializers.SerializerMethodField(read_only=True)
+    # Overdue state set by the scheduler (Project/overdue.py) - read only.
+    is_overdue = serializers.SerializerMethodField(read_only=True)
+    deadline = serializers.SerializerMethodField(read_only=True)
+    overdue_at = serializers.DateTimeField(read_only=True)
+    overdue_notified_at = serializers.DateTimeField(read_only=True)
+    overdue_email_status = serializers.CharField(read_only=True)
+    overdue_email_sent_at = serializers.DateTimeField(read_only=True)
     hrms_employee = serializers.PrimaryKeyRelatedField(
         source='assigned_hrms_employee',
         queryset=HrmsEmployee.objects.filter(is_active_in_hrms=True),
@@ -1391,6 +1433,15 @@ class TaskSerializer(serializers.ModelSerializer):
             "start_date",
             "end_date",
             "due_date",
+            "due_time",
+            "deadline",
+            "assigned_to_email",
+            "assigned_by",
+            "is_overdue",
+            "overdue_at",
+            "overdue_notified_at",
+            "overdue_email_status",
+            "overdue_email_sent_at",
             "needs_extra_hours",
             "total_seconds",
             "running",
@@ -1432,8 +1483,38 @@ class TaskSerializer(serializers.ModelSerializer):
     def get_milestone_name(self, obj):
         return obj.milestone.name if obj.milestone else None
 
+    def get_assigned_by(self, obj):
+        account = obj.assigned_by
+        if account is None:
+            return None
+        return {"id": account.id, "name": account.display_name or account.get_full_name() or account.username}
+
+    def get_is_overdue(self, obj):
+        return obj.is_overdue
+
+    def get_deadline(self, obj):
+        from Project.overdue import task_deadline
+        deadline = task_deadline(obj)
+        return deadline.isoformat() if deadline else None
+
+    def _resolve_assignee_email(self, attrs):
+        """`assigned_to_email` -> the registered, active account with that email."""
+        email = (attrs.pop("assigned_to_email", "") or "").strip()
+        if not email:
+            return
+        matches = list(Account.objects.filter(email__iexact=email, is_active=True)[:2])
+        if not matches:
+            raise serializers.ValidationError({"assigned_to_email": "No registered user has this email address."})
+        if len(matches) > 1:
+            raise serializers.ValidationError({"assigned_to_email": "More than one user has this email address - assign by user instead."})
+        account = matches[0]
+        if attrs.get("assigned_to") and attrs["assigned_to"].pk != account.pk:
+            raise serializers.ValidationError({"assigned_to_email": "This email belongs to a different user than assigned_to."})
+        attrs["assigned_to"] = account
+
     def validate(self, attrs):
         attrs = super().validate(attrs)
+        self._resolve_assignee_email(attrs)
         milestone = attrs.get("milestone", getattr(self.instance, "milestone", None))
         project = attrs.get("project", getattr(self.instance, "project", None))
         # Project's primary key is project_no (no `id` field), so compare on pk
@@ -1454,6 +1535,10 @@ class TaskSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(missing)
         if isinstance(attrs.get("description"), str):
             attrs["description"] = attrs["description"].strip()
+        # Every task has a due time: one not given (API clients that predate it) or cleared
+        # means the end of the due date.
+        if (self.instance is None or "due_time" in attrs) and attrs.get("due_time") is None:
+            attrs["due_time"] = DEFAULT_TASK_DUE_TIME
 
         start_date = attrs.get("start_date", getattr(self.instance, "start_date", None))
         end_date = attrs.get("due_date", getattr(self.instance, "due_date", None))
@@ -1499,9 +1584,16 @@ class TaskSerializer(serializers.ModelSerializer):
             attrs["freelancer"] = freelancer
         return attrs
 
+    def _request_user(self):
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        return user if user is not None and user.is_authenticated else None
+
     def create(self, validated_data):
         from django.db import transaction
         freelancer = validated_data.pop("freelancer", None)
+        if validated_data.get("assigned_to") and self._request_user():
+            validated_data["assigned_by"] = self._request_user()
         with transaction.atomic():
             task = super().create(validated_data)
             if freelancer is not None:
@@ -1519,6 +1611,9 @@ class TaskSerializer(serializers.ModelSerializer):
             # Reassigned by account: keep the AIRA link in step so the old name isn't shown.
             account = validated_data["assigned_to"]
             validated_data["assigned_hrms_employee"] = getattr(account, "hrms_employee", None) if account else None
+        new_assignee = validated_data.get("assigned_to")
+        if new_assignee is not None and new_assignee.pk != instance.assigned_to_id and self._request_user():
+            validated_data["assigned_by"] = self._request_user()
         with transaction.atomic():
             task = super().update(instance, validated_data)
             if has_freelancer:

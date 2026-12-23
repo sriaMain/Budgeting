@@ -464,6 +464,7 @@ class VendorApprovalHistory(models.Model):
         ('resubmitted', 'Resubmitted'),
         ('approved', 'Approved'),
         ('requested_changes', 'Requested Changes'),
+        ('rejected', 'Rejected'),
     ]
 
     vendor = models.ForeignKey(Vendor, on_delete=models.CASCADE, related_name='approval_history')

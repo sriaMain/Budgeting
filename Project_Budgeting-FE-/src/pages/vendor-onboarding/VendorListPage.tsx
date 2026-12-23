@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Search, UserPlus, Filter, X, Users, AlertCircle, CheckCircle2, Archive } from 'lucide-react';
+import { Search, UserPlus, Filter, X, Users, AlertCircle, CheckCircle2, Archive, Mail } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { Layout } from '../../components/Layout';
 import { StatCard } from '../../components/StatCard';
@@ -9,8 +9,10 @@ import * as api from '../../services/vendorOnboarding';
 import type { VendorOnboardingDetail, VendorOnboardingChoices, VendorListFilters, VendorRequestSummary } from '../../types/vendorOnboarding.types';
 import { ACTION_REQUIRED_STATUS_GROUP } from '../../types/vendorOnboarding.types';
 import { VendorOnboardDrawer } from './VendorOnboardDrawer';
+import { InviteVendorModal } from './InviteVendorModal';
 import { VendorOnboardingPanel } from './components/VendorOnboardingPanel';
 import { VendorCard } from './components/VendorCard';
+import { ResendInviteModal } from './ResendInviteModal';
 import type { VendorOnboardingStepKey } from '../../types/vendorOnboarding.types';
 
 // Sentinel tab/card key for "Archived" - it's a visibility flag, not a
@@ -25,7 +27,8 @@ const ARCHIVED_TAB_KEY = '__archived__';
 const STATUS_TABS: TabItem[] = [
   { key: '', label: 'All' },
   { key: ACTION_REQUIRED_STATUS_GROUP, label: 'Action Required' },
-  { key: 'approved', label: 'Approved' },
+  { key: 'approved', label: 'Completed' },
+  { key: 'rejected', label: 'Rejected' },
   { key: ARCHIVED_TAB_KEY, label: 'Archived' },
 ];
 
@@ -37,7 +40,8 @@ const ADVANCED_STATUS_OPTIONS = [
   { value: ACTION_REQUIRED_STATUS_GROUP, label: 'Action Required' },
   { value: 'resubmitted', label: 'Resubmitted' },
   { value: 'approval_in_progress', label: 'Approval in Progress' },
-  { value: 'approved', label: 'Approved' },
+  { value: 'approved', label: 'Completed' },
+  { value: 'rejected', label: 'Rejected' },
 ];
 
 function summaryCardValues(summary: VendorRequestSummary | null) {
@@ -62,6 +66,7 @@ export function VendorListContent() {
   const [loading, setLoading] = useState(true);
   const [searchTerm, setSearchTerm] = useState('');
   const [showFilters, setShowFilters] = useState(false);
+  const [isInviteOpen, setIsInviteOpen] = useState(false);
   // Onboarding drawer: vendorId null = onboard a new vendor; section = step to scroll to.
   const [drawer, setDrawer] = useState<{ open: boolean; vendorId: number | null; section?: VendorOnboardingStepKey }>({ open: false, vendorId: null });
   const panelRef = useRef<HTMLDivElement>(null);
@@ -169,6 +174,24 @@ export function VendorListContent() {
     setDrawer({ open: true, vendorId: vendor.id, section: vendor.status === 'approved' ? 'approved' : undefined });
   };
 
+  // Resend Invitation asks for the address first (ResendInviteModal), so a bounced one can be fixed.
+  const [resendTarget, setResendTarget] = useState<VendorOnboardingDetail | null>(null);
+  const handleResend = (vendor: VendorOnboardingDetail) => setResendTarget(vendor);
+  const resendTo = async (vendor: VendorOnboardingDetail, email: string) => {
+    const changed = email.trim().toLowerCase() !== (vendor.email || '').trim().toLowerCase();
+    // Field errors (e.g. an address another vendor uses) are thrown to the modal, which shows them.
+    const result = await api.resendInvite(vendor.id, changed ? email : undefined);
+    const to = result.email || vendor.email;
+    if (result.email_status === 'failed') {
+      toast.error(api.invitationEmailFailedMessage(to, result.email_error), { duration: 10000 });
+    } else {
+      toast.success(result.email_status === 'queued' ? `Invitation to ${to} queued.` : `Invitation sent to ${to}.`);
+    }
+    setResendTarget(null);
+    upsertVendor(await api.getVendor(vendor.id));
+    fetchSummary();
+  };
+
   const upsertVendor = (saved: VendorOnboardingDetail) =>
     setVendors((prev) => (prev.some((v) => v.id === saved.id) ? prev.map((v) => (v.id === saved.id ? saved : v)) : [saved, ...prev]));
 
@@ -182,6 +205,14 @@ export function VendorListContent() {
         </div>
 
         <div className="flex items-center gap-2 sm:gap-3 w-full sm:w-auto flex-wrap">
+          <button
+            onClick={() => setIsInviteOpen(true)}
+            className="flex items-center gap-2 border border-gray-300 text-gray-700 hover:bg-gray-50 px-4 sm:px-5 py-2 rounded-md font-semibold transition-colors whitespace-nowrap text-sm sm:text-base dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800"
+            title="Email the vendor a secure link to complete their own registration"
+          >
+            <Mail size={18} className="sm:w-5 sm:h-5" />
+            <span>Invite Vendor</span>
+          </button>
           <button
             onClick={() => setDrawer({ open: true, vendorId: null })}
             className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 sm:px-5 py-2 rounded-md font-semibold transition-colors whitespace-nowrap shadow-md hover:shadow-lg text-sm sm:text-base"
@@ -214,7 +245,7 @@ export function VendorListContent() {
                 onClick={() => handleTabOrCardClick(ACTION_REQUIRED_STATUS_GROUP)}
               />
               <StatCard
-                label="Approved"
+                label="Completed"
                 value={values ? String(values.approved) : '-'}
                 icon={<CheckCircle2 className="w-4 h-4" />}
                 loading={!values}
@@ -355,7 +386,7 @@ export function VendorListContent() {
             <Users className="w-8 h-8 text-gray-400 dark:text-gray-500" />
           </div>
           <h3 className="text-lg font-semibold text-gray-900 mb-2 dark:text-white">No vendors found</h3>
-          <p className="text-gray-600 dark:text-gray-300">Click "Onboard Vendor" to invite your first vendor</p>
+          <p className="text-gray-600 dark:text-gray-300">Click "Invite Vendor" to email a registration link, or "Onboard Vendor" to enter the details yourself</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -368,10 +399,31 @@ export function VendorListContent() {
               onEdit={() => openVendor(vendor)}
               onArchive={() => handleArchive(vendor)}
               onUnarchive={() => handleUnarchive(vendor)}
+              onResend={() => handleResend(vendor)}
             />
           ))}
         </div>
       )}
+
+      {resendTarget && (
+        <ResendInviteModal
+          isOpen
+          vendorName={resendTarget.name}
+          currentEmail={resendTarget.email || ''}
+          onClose={() => setResendTarget(null)}
+          onSend={(email) => resendTo(resendTarget, email)}
+        />
+      )}
+
+      <InviteVendorModal
+        isOpen={isInviteOpen}
+        onClose={() => setIsInviteOpen(false)}
+        onInvited={(vendor) => {
+          upsertVendor(vendor);
+          setActiveVendorId(vendor.id);
+          fetchSummary();
+        }}
+      />
 
       <VendorOnboardDrawer
         isOpen={drawer.open}

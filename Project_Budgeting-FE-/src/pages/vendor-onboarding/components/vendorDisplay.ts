@@ -65,7 +65,26 @@ export const fyLabel = (fyStart?: string) => {
 
 /** Reviewer-facing name for the vendor's workflow status. The backend statuses are unchanged -
  * a draft with any completed step reads "In Progress", approval stages read "Under Review". */
-export const vendorStatusLabel = (vendor: Pick<VendorOnboardingDetail, 'status' | 'status_display' | 'onboarding' | 'last_saved_step'>) => {
+/** Invitation status chips (Pending / Sent / Expired / Submitted / Approved / Rejected). */
+export const INVITATION_STATUS: Record<
+  NonNullable<VendorOnboardingDetail['invitation_status']>,
+  { label: string; variant: 'success' | 'warning' | 'danger' | 'neutral' | 'info' }
+> = {
+  pending: { label: 'Pending', variant: 'warning' },
+  sent: { label: 'Sent', variant: 'info' },
+  expired: { label: 'Expired', variant: 'danger' },
+  submitted: { label: 'Submitted', variant: 'info' },
+  approved: { label: 'Completed', variant: 'success' },
+  rejected: { label: 'Rejected', variant: 'danger' },
+};
+
+export const vendorStatusLabel = (
+  vendor: Pick<VendorOnboardingDetail, 'status' | 'status_display' | 'onboarding' | 'last_saved_step'>
+    & Partial<Pick<VendorOnboardingDetail, 'workflow_status_display'>>,
+) => {
+  // The workflow's seven statuses (Invited, In Progress, Pending Approval, Action Required,
+  // Approved, Rejected, Expired), worked out by the backend - it also knows when a link expired.
+  if (vendor.workflow_status_display) return vendor.workflow_status_display;
   switch (vendor.status) {
     case 'draft':
       return vendorOnboarding(vendor).completed_steps > 0 || vendor.last_saved_step > 1 ? 'In Progress' : 'Draft';

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { CheckCircle2, MessageSquareWarning } from 'lucide-react';
+import { ConfirmDialog } from '../ConfirmDialog';
 
 export interface RequestChangesModalProps<TPayload> {
   isOpen: boolean;
@@ -15,6 +16,8 @@ interface ApprovalActionBarProps<TPayload> {
   /** Each onboarding module passes its own section-picker modal here. */
   RequestChangesModal: React.ComponentType<RequestChangesModalProps<TPayload>>;
   sectionOptions: { value: string; label: string }[];
+  /** Ask before approving: the dialog's title and message. Omit to approve on the first click. */
+  confirmApprove?: { title: string; message: React.ReactNode };
 }
 
 /**
@@ -28,9 +31,11 @@ export function ApprovalActionBar<TPayload>({
   onRequestChanges,
   RequestChangesModal,
   sectionOptions,
+  confirmApprove,
 }: ApprovalActionBarProps<TPayload>) {
   const [isApproving, setIsApproving] = useState(false);
   const [isRequestModalOpen, setIsRequestModalOpen] = useState(false);
+  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
 
   if (!canAct) return null;
 
@@ -53,7 +58,7 @@ export function ApprovalActionBar<TPayload>({
         Request Changes
       </button>
       <button
-        onClick={handleApprove}
+        onClick={() => (confirmApprove ? setIsConfirmOpen(true) : void handleApprove())}
         disabled={isApproving}
         className="flex items-center gap-2 px-4 py-2 rounded-lg font-medium bg-teal-800 hover:bg-teal-700 text-white shadow-sm transition-colors disabled:opacity-60"
       >
@@ -61,6 +66,19 @@ export function ApprovalActionBar<TPayload>({
         {isApproving ? 'Approving...' : 'Approve'}
       </button>
 
+      {confirmApprove && (
+        <ConfirmDialog
+          isOpen={isConfirmOpen}
+          onClose={() => setIsConfirmOpen(false)}
+          onConfirm={async () => {
+            await handleApprove();
+            setIsConfirmOpen(false);
+          }}
+          title={confirmApprove.title}
+          message={confirmApprove.message}
+          confirmLabel="Approve vendor"
+        />
+      )}
       <RequestChangesModal
         isOpen={isRequestModalOpen}
         onClose={() => setIsRequestModalOpen(false)}

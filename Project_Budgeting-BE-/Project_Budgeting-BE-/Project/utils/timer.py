@@ -9,7 +9,11 @@ def get_week_range(date):
     return sunday, saturday
 
 
+import logging
+
 from django_redis import get_redis_connection
+
+logger = logging.getLogger(__name__)
 
 redis_conn = get_redis_connection("default")
 
@@ -19,7 +23,10 @@ def get_active_timer(user_id):
         start_time = redis_conn.get(f"timer_start:{user_id}")
         return task_id, start_time
     except Exception as e:
-        print(f"Warning: Redis connection failed: {e}")
+        logger.error(
+            "Redis unavailable: could not read running-timer state for user %s (%s: %s)",
+            user_id, type(e).__name__, e,
+        )
         return None, None
 
 def set_active_timer(user_id, task_id, start_time):
@@ -27,14 +34,20 @@ def set_active_timer(user_id, task_id, start_time):
         redis_conn.set(f"active_timer:{user_id}", task_id)
         redis_conn.set(f"timer_start:{user_id}", start_time.isoformat())
     except Exception as e:
-        print(f"Warning: Redis connection failed: {e}")
+        logger.error(
+            "Redis unavailable: could not save running-timer state for user %s (%s: %s)",
+            user_id, type(e).__name__, e,
+        )
 
 def clear_active_timer(user_id):
     try:
         redis_conn.delete(f"active_timer:{user_id}")
         redis_conn.delete(f"timer_start:{user_id}")
     except Exception as e:
-        print(f"Warning: Redis connection failed: {e}")
+        logger.error(
+            "Redis unavailable: could not clear running-timer state for user %s (%s: %s)",
+            user_id, type(e).__name__, e,
+        )
 
 
 def format_seconds(seconds):

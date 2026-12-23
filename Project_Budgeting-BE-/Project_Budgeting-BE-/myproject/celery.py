@@ -23,4 +23,11 @@ app.conf.beat_schedule = {
         'task': 'hrms_integration.tasks.sync_hrms_employees',
         'schedule': float(os.environ.get('HRMS_AUTO_SYNC_EVERY_SECONDS', 900)),  # default every 15 min
     },
+    # Tasks past their due date and time: mark overdue, notify in-app and email the
+    # assignee once per overdue event, then follow-up reminders on the
+    # TASK_OVERDUE_REMINDER_* schedule (Project/overdue.py).
+    'check-overdue-tasks': {
+        'task': 'Project.tasks.check_overdue_tasks',
+        'schedule': float(os.environ.get('TASK_OVERDUE_CHECK_EVERY_SECONDS', 300)),  # default every 5 min
+    },
 }

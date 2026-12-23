@@ -44,6 +44,11 @@ interface Task {
   project_name: string | null;
   start_date: string | null;
   due_date: string | null;
+  // HH:MM:SS; with due_date the task's deadline (ISO, from the API)
+  due_time?: string | null;
+  deadline?: string | null;
+  // Set by the backend's overdue check (Project/overdue.py)
+  is_overdue?: boolean;
   created_by: string | null;
   modified_by: string | null;
   needs_extra_hours?: boolean;
@@ -161,13 +166,36 @@ const initialsOf = (name: string) => {
   return (parts.length === 1 ? parts[0].slice(0, 2) : parts[0][0] + parts[1][0]).toUpperCase();
 };
 
-// Overdue = due before today (not counting today) and not completed.
+// Overdue = past its due date and due time and not completed. The backend marks it (and
+// notifies the assignee) within a few minutes; the deadline check shows it straight away.
 const isTaskOverdue = (task: Task) => {
+  if (task.status === 'completed') return false;
+  if (task.is_overdue) return true;
+  if (task.deadline) {
+    const deadline = new Date(task.deadline);
+    if (!Number.isNaN(deadline.getTime())) return deadline.getTime() < Date.now();
+  }
   const due = toDate(task.due_date);
-  if (!due || task.status === 'completed') return false;
+  if (!due) return false;
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   return due < today;
+};
+
+// "17:30:00" -> "5:30 PM"
+const formatDueTime = (value?: string | null) => {
+  if (!value) return '';
+  const [h, m] = value.split(':').map(Number);
+  if (Number.isNaN(h) || Number.isNaN(m)) return '';
+  return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+};
+
+const OVERDUE_EMAIL_LABELS: Record<string, string> = {
+  '': 'not sent yet',
+  sending: 'sending',
+  sent: 'sent',
+  failed: 'failed - retried automatically',
+  skipped: 'not sent (no email address)',
 };
 
 // Main TaskManagement Component
@@ -286,6 +314,13 @@ export const TaskManagement: React.FC<TaskManagementProps> = ({ userRole, curren
         const data = JSON.parse(event.data);
         console.log('WebSocket message:', data);
 
+        // Backend could not reach Redis: live updates are off, timers still save via the API.
+        if (data.event === 'REALTIME_UNAVAILABLE') {
+          console.warn('Timer WebSocket:', data.error);
+          toast(data.error || 'Live timer updates are unavailable right now.', { id: 'realtime-unavailable', icon: '⚠️' });
+          return;
+        }
+
         if (data.task_id) {
           // Update task state based on WebSocket event with comprehensive data
           setTasks(prevTasks =>
@@ -343,8 +378,9 @@ export const TaskManagement: React.FC<TaskManagementProps> = ({ userRole, curren
       console.error('WebSocket error:', error);
     };
 
-    websocket.onclose = () => {
-      console.log('WebSocket disconnected');
+    websocket.onclose = (event) => {
+      // 4001 = token rejected, 4503 = Redis unavailable (see Project/consumers.py).
+      console.log('WebSocket disconnected', event.code);
     };
 
     setWs(websocket);
@@ -460,6 +496,9 @@ export const TaskManagement: React.FC<TaskManagementProps> = ({ userRole, curren
                 project_name: task.project_name || projectGroup.project_name,
                 start_date: task.start_date || null,
                 due_date: task.due_date,
+                due_time: task.due_time || null,
+                deadline: task.deadline || null,
+                is_overdue: !!task.is_overdue,
                 created_by: task.created_by,
                 modified_by: task.modified_by,
                 needs_extra_hours: task.needs_extra_hours,
@@ -3063,10 +3102,37 @@ export const TaskManagement: React.FC<TaskManagementProps> = ({ userRole, curren
                   </div>
                   <div>
                     <p className="text-xs text-gray-500 font-semibold mb-1 dark:text-gray-400">Due Date</p>
-                    <p className="text-sm text-gray-900 dark:text-gray-100">{selectedTaskDetails.due_date || 'No due date'}</p>
+                    <p className="text-sm text-gray-900 dark:text-gray-100">
+                      {selectedTaskDetails.due_date || 'No due date'}
+                      {selectedTaskDetails.due_date && selectedTaskDetails.due_time && `, ${formatDueTime(selectedTaskDetails.due_time)}`}
+                    </p>
                   </div>
                 </div>
               </div>
+
+              {/* Overdue: marked by the backend's scheduled check, which notifies the assignee */}
+              {isTaskOverdue(selectedTaskDetails) && (
+                <div role="status" className="rounded-lg border border-red-200 bg-red-50 p-4 dark:border-red-500/30 dark:bg-red-500/10">
+                  <p className="text-sm font-semibold text-red-900 dark:text-red-300">Overdue</p>
+                  <p className="mt-1 text-sm text-red-800 dark:text-red-200">
+                    {isStaff
+                      ? 'This task passed its due date and time without being completed.'
+                      : 'This task passed its due date and time. Please complete it as soon as possible and update its status.'}
+                  </p>
+                  {isStaff && selectedTaskDetails.overdue_at && (
+                    <ul className="mt-2 space-y-0.5 text-xs text-red-800 dark:text-red-200">
+                      <li>Marked overdue {toDMYTime(selectedTaskDetails.overdue_at)}</li>
+                      <li>
+                        In-app notification: {selectedTaskDetails.overdue_notified_at ? `sent ${toDMYTime(selectedTaskDetails.overdue_notified_at)}` : 'not sent yet'}
+                      </li>
+                      <li>
+                        Email: {OVERDUE_EMAIL_LABELS[selectedTaskDetails.overdue_email_status ?? ''] ?? selectedTaskDetails.overdue_email_status}
+                        {selectedTaskDetails.overdue_email_sent_at && ` ${toDMYTime(selectedTaskDetails.overdue_email_sent_at)}`}
+                      </li>
+                    </ul>
+                  )}
+                </div>
+              )}
 
               {/* Timer Status */}
               {selectedTaskDetails.is_stopped && (

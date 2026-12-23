@@ -1,8 +1,11 @@
 """HRMS employee sync and Budgeting access management.
 
 Rules (from the HRMS integration contract):
-  1. HRMS only returns active employees - an exited one is absent, not flagged.
-  2. Absent from a fresh fetch == deactivated: access is revoked automatically.
+  1. The list is read with include_inactive=true: a leaver comes back with is_active: false and
+     an exit_date (AIRA never deletes people). Their record is kept, access is revoked and their
+     open assignments are closed (started: Completed, not started yet: Removed), so the push
+     tells AIRA. Someone absent from the list altogether is also treated as gone.
+  2. Absent or inactive in a fresh fetch == deactivated: access is revoked automatically.
   3. Eligibility and Budgeting roles are managed only here, never in HRMS.
   4. Sync runs only when an admin clicks Refresh - no polling.
   5. Login stays Budgeting's own (Account + password); HRMS is not involved.
@@ -202,13 +205,18 @@ def sync_employees(triggered_by):
 
     try:
         records = fetch_active_employees()
-        incoming = {}
+        incoming = {}  # active in AIRA
+        leavers = {}   # is_active: false (include_inactive=true) - kept, never deleted
         for record in records:
-            if isinstance(record, dict) and record.get('is_active') is False:
-                continue  # Contract says this never happens; treat it as absent if it does.
             employee_id, fields = _normalize(record)
-            incoming[employee_id] = fields
+            if record.get('is_active') is False:
+                leavers[employee_id] = fields
+            else:
+                incoming[employee_id] = fields
+        for employee_id in incoming.keys() & leavers.keys():
+            leavers.pop(employee_id)  # listed twice: the active row wins
         run.fetched_count = len(incoming)
+        renumbered_accounts = []
 
         if not incoming and HrmsEmployee.objects.filter(is_active_in_hrms=True).exists():
             # An empty list almost certainly means an HRMS-side problem, and
@@ -226,7 +234,8 @@ def sync_employees(triggered_by):
             for employee_id, fields in incoming.items():
                 employee = existing.get(employee_id)
                 if employee is None:
-                    employee = _renumbered_record(fields, existing, incoming, email_counts)
+                    # A leaver's own (old) ID is still listed, so it is a rehire, not a renumbering.
+                    employee = _renumbered_record(fields, existing, {**incoming, **leavers}, email_counts)
                     if employee is not None:
                         # AIRA changed this person's employee ID: same record, new ID.
                         logger.info("HRMS employee %s is now %s in AIRA", employee.employee_id, employee_id)
@@ -234,6 +243,8 @@ def sync_employees(triggered_by):
                         employee.employee_id = employee_id
                         employee.save(update_fields=['employee_id', 'updated_at'])
                         existing[employee_id] = employee
+                        if employee.account_id:
+                            renumbered_accounts.append(employee.account_id)
                 if employee is None:
                     employee = HrmsEmployee.objects.create(employee_id=employee_id, last_seen_at=now, **fields)
                     _ensure_resource_account(employee, current_ids=incoming)
@@ -258,10 +269,26 @@ def sync_employees(triggered_by):
                     _sync_account_profile(employee)
                 _ensure_resource_account(employee, current_ids=incoming)
 
+            for employee_id, fields in leavers.items():
+                employee = existing.get(employee_id)
+                if employee is None:
+                    continue  # never known here - nothing to keep or close
+                changed = [f for f in SYNCED_FIELDS if getattr(employee, f) != fields[f]]
+                for f in changed:
+                    setattr(employee, f, fields[f])
+                if employee.is_active_in_hrms:
+                    employee.is_active_in_hrms = False
+                    employee.removed_from_hrms_at = now
+                    changed += ['is_active_in_hrms', 'removed_from_hrms_at']
+                    run.removed_count += 1
+                employee.last_seen_at = now
+                employee.save(update_fields=changed + ['last_seen_at', 'updated_at'])
+                close_leaver_assignments(employee)
+
             newly_missing = HrmsEmployee.objects.filter(is_active_in_hrms=True).exclude(
                 employee_id__in=incoming.keys()
             )
-            run.removed_count = newly_missing.update(is_active_in_hrms=False, removed_from_hrms_at=now)
+            run.removed_count += newly_missing.update(is_active_in_hrms=False, removed_from_hrms_at=now)
 
             # Every absent employee who still has any access loses it - this
             # also catches an account someone re-enabled by hand since the
@@ -279,6 +306,11 @@ def sync_employees(triggered_by):
             run.finished_at = timezone.now()
             run.save()
 
+        if renumbered_accounts:
+            # AIRA moves assignments by assignment_id once the full list arrives under the new ID.
+            from .signals import queue_push
+            queue_push(renumbered_accounts)
+
     except HrmsError as exc:
         run.status = 'failed'
         run.error_message = str(exc)
@@ -295,11 +327,45 @@ def sync_employees(triggered_by):
         run.save()
 
     logger.info(
-        "HRMS sync #%s %s: fetched=%s created=%s updated=%s returned=%s removed=%s revoked=%s",
+        "HRMS sync #%s %s: fetched(active)=%s created=%s updated=%s returned=%s removed=%s revoked=%s",
         run.pk, run.status, run.fetched_count, run.created_count, run.updated_count,
         run.returned_count, run.removed_count, run.access_revoked_count,
     )
     return run
+
+
+def close_leaver_assignments(employee, today=None):
+    """AIRA's rule for someone who left: send their open assignments as completed or removed.
+    Budgeting is the source of truth, so the assignments themselves are closed here:
+      - started on or before the exit date -> Completed, end date capped at the exit date;
+      - not started by then -> Removed.
+    Each save fires the normal push signal, so AIRA gets the employee's final full list.
+    Already-closed assignments are left alone, so running this again changes nothing."""
+    if not employee.account_id:
+        return 0
+    from Project.models import ResourceAssignment
+    from Project.status_automation import OPEN_ASSIGNMENT_STATUSES
+
+    cutoff = employee.exit_date or today or timezone.localdate()
+    closed = 0
+    open_assignments = ResourceAssignment.objects.filter(
+        resource_type='employee', resource_id=employee.account_id, is_active=True,
+        status__in=OPEN_ASSIGNMENT_STATUSES,
+    )
+    for assignment in open_assignments:
+        fields = ['status', 'updated_at']
+        if assignment.start_date and assignment.start_date > cutoff:
+            assignment.status = 'removed'
+        else:
+            assignment.status = 'completed'
+            if assignment.end_date is None or assignment.end_date > cutoff:
+                assignment.end_date = cutoff
+                fields.append('end_date')
+        assignment.save(update_fields=fields)
+        closed += 1
+    if closed:
+        logger.info("HRMS employee %s left AIRA: closed %s open assignment(s)", employee.employee_id, closed)
+    return closed
 
 
 def _ensure_resource_account(employee, current_ids=None):
@@ -520,6 +586,8 @@ def refresh_employee(employee):
             employee.save()
             if employee.is_eligible or (employee.account and employee.account.is_active):
                 _revoke(employee, 'hrms_missing', now)
+            if record is not None:
+                close_leaver_assignments(employee)  # AIRA reported them as left (is_active: false)
             return employee
 
         employee_id, fields = _normalize(record)

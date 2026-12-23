@@ -1,6 +1,6 @@
 from django.urls import path, re_path
 from .views import (ProductGroupListCreateView, ProductGroupNameListView, 
-                    ProductServicesView, QuoteListCreateView, QuoteDetailView, SendQuoteEmailView, 
+                    ProductServicesView, QuoteListCreateView, QuoteDetailView, QuoteDraftListView, QuoteSubmitView, SendQuoteEmailView, 
                     ProductGroupWithModulesListView, QuoteStatusChoicesView, QuoteItemUnitChoicesView, 
                     PipelineDataAPIView, QuoteInvoiceDownloadView,
                     ProductServiceArchiveView, UnitOfMeasureListView, TaxListCreateView,
@@ -25,7 +25,9 @@ urlpatterns = [
     path('quote-item-unit-choices/', QuoteItemUnitChoicesView.as_view(), name='quote-item-unit-choices'),
     # --- QUOTATION URLS ---
     path('quotes/', QuoteListCreateView.as_view(), name='quote-list-create'),
+    path('quotes/drafts/', QuoteDraftListView.as_view(), name='quote-drafts'),
     path('quotes/<int:pk>/', QuoteDetailView.as_view(), name='quote-detail'),
+    path('quotes/<int:pk>/submit/', QuoteSubmitView.as_view(), name='quote-submit'),
     path('quotes/<int:pk>/send/', SendQuoteEmailView.as_view(), name='quote-send-email'),
     path('pipeline-data/', PipelineDataAPIView.as_view(), name='pipeline-data'),
     path('quotes/<int:pk>/pdf/', QuoteInvoiceDownloadView.as_view(), name='quote-download-invoice'),

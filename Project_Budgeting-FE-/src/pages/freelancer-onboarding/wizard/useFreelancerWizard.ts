@@ -177,18 +177,26 @@ export function useFreelancerWizard(opts: UseFreelancerWizardOptions) {
     }
   };
 
-  /** Saves what changed (profile, then payout / tax). Returns the saved record, or null on failure. */
-  const persist = async (nextIndex?: number): Promise<FreelancerRecord | null> => {
+  /** Saves what changed (profile, then payout / tax). Returns the saved record, or null on failure.
+   * `completedStep` (Save & Next) records that step as completed - its green tick comes from the
+   * server's answer, so a tick only ever follows a successful save. */
+  const persist = async (nextIndex?: number, completedStep?: WizardStepKey): Promise<FreelancerRecord | null> => {
     const snapshot = form;
     let rec = record;
     const lastStep = nextIndex !== undefined ? nextIndex + 1 : undefined;
     const profileChanged = !sameValue(profileSliceOf(snapshot), profileSliceOf(savedForm));
     const stepAdvanced = mode === 'portal' && !!lastStep && lastStep > (rec?.last_saved_step || 1);
+    const newlyCompleted = !!completedStep && completedStep !== 'review' && !(rec?.completed_steps ?? []).includes(completedStep);
     const bankChanged = bankEditable && !sameValue(bankSliceOf(snapshot), bankSliceOf(savedForm));
     setBusy('save');
     try {
+      // A new record is created first; a step's completion is recorded after its bank / tax data
+      // (the banking step) has been saved too, so the tick never runs ahead of the data.
       if (!rec || profileChanged || stepAdvanced) {
-        rec = await adapter.saveProfile(profilePayload(snapshot, mode, mode === 'portal' ? lastStep : undefined), rec);
+        rec = await adapter.saveProfile(
+          profilePayload(snapshot, mode, mode === 'portal' ? lastStep : undefined, bankChanged ? undefined : completedStep),
+          rec,
+        );
         setRecord(rec);
         opts.onRecordChange?.(rec);
       }
@@ -199,6 +207,11 @@ export function useFreelancerWizard(opts: UseFreelancerWizardOptions) {
         rec = fresh.record;
         setRecord(rec);
         setDocuments(fresh.documents);
+        opts.onRecordChange?.(rec);
+      }
+      if (newlyCompleted && rec && !(rec.completed_steps ?? []).includes(completedStep!)) {
+        rec = await adapter.saveProfile({ completed_onboarding_steps: [completedStep!] }, rec);
+        setRecord(rec);
         opts.onRecordChange?.(rec);
       }
       // Write-only values are never read back: clear them once stored.
@@ -251,7 +264,7 @@ export function useFreelancerWizard(opts: UseFreelancerWizardOptions) {
       toast.error(step === 'documents' ? 'Upload the required documents to continue.' : 'Please complete the highlighted fields.');
       return;
     }
-    if (await persist(index + 1)) goTo(stepAt(index + 1));
+    if (await persist(index + 1, step)) goTo(stepAt(index + 1));
   };
 
   const previous = () => goTo(stepAt(index - 1));
@@ -336,12 +349,14 @@ export function useFreelancerWizard(opts: UseFreelancerWizardOptions) {
 
   const stepErrors = (key: WizardStepKey) => Object.keys(errorsForStep(errors, key)).length > 0;
   const fullStepValid = (key: WizardStepKey) => Object.keys(validateStep(key, form, ctx, false)).length === 0;
+  // Green tick = the server recorded the step as completed with Save & Next (and it has no open
+  // submission issue) AND what is in the form still passes the step's rules. Being valid alone is
+  // not enough: an all-optional step is valid while empty. Review completes on submission.
+  const completed = new Set(record?.completed_steps ?? []);
   const steps: WizardStep[] = WIZARD_STEPS.map((s) => {
-    if (s.key === 'review') {
-      const allValid = WIZARD_STEPS.filter((x) => x.key !== 'review').every((x) => fullStepValid(x.key));
-      return { ...s, state: allValid ? 'complete' : 'incomplete' };
-    }
-    return { ...s, state: stepErrors(s.key) ? 'error' : fullStepValid(s.key) ? 'complete' : 'incomplete' };
+    if (s.key === 'review') return { ...s, state: completed.has('review') ? 'complete' : 'incomplete' };
+    if (stepErrors(s.key)) return { ...s, state: 'error' };
+    return { ...s, state: completed.has(s.key) && fullStepValid(s.key) ? 'complete' : 'incomplete' };
   });
   /** Everything still missing / invalid in a step (local rules + the last server `missing` list). */
   const stepIssues = (key: WizardStepKey): string[] => [

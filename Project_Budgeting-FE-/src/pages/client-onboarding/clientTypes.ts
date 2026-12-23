@@ -170,6 +170,8 @@ export interface Client {
   kyc_status_display?: string;
   risk_rating: RiskRating;
   onboarding_step: OnboardingStep;
+  /** Wizard steps finished with "Save & next" (green ticks / % complete in the onboarding wizard). */
+  completed_onboarding_steps?: WizardStepKey[];
   is_active: boolean;
 
   // --- Compliance (reviewer) ---

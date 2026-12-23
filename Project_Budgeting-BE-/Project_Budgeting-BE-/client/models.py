@@ -236,6 +236,9 @@ class Company(models.Model):
     kyc_status = models.CharField(max_length=20, choices=KYC_STATUS_CHOICES, default="draft")
     risk_rating = models.CharField(max_length=10, choices=RISK_RATING_CHOICES, default="low")
     onboarding_step = models.CharField(max_length=20, choices=ONBOARDING_STEP_CHOICES, default="intake")
+    # Onboarding wizard steps the user has finished with "Save & next" (client.onboarding.WIZARD_STEPS
+    # keys). Drives the wizard's green ticks and % complete; Save draft never adds to it.
+    completed_onboarding_steps = models.JSONField(default=list, blank=True)
     is_active = models.BooleanField(default=True)
 
     # Final approval

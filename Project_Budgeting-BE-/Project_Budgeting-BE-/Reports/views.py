@@ -17,6 +17,7 @@ from accounts.models import Account, Vendor
 from freelancer_onboarding.models import Freelancer, FreelancerProjectAssignment
 
 from .serializers import DashboardMetricsSerializer
+from accounts.permissions import IsAdminOrManager
 
 
 def _money_sum(queryset, amount_field, date_field=None, start=None, end=None):
@@ -150,13 +151,10 @@ class DashboardOrgOverviewAPIView(APIView):
     """Revenue trend, project-status breakdown, and top projects by forecasted profit — Admin/Manager only."""
 
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsAuthenticated]
+    # 401 when not logged in; 403 unless Admin (incl. superuser) / Manager / PM.
+    permission_classes = [IsAuthenticated, IsAdminOrManager]
 
     def get(self, request):
-        if not request.user.roles.filter(
-            role_name__in=["Admin", "Manager", "Project Manager"]
-        ).exists():
-            return Response({"error": "Permission denied"}, status=403)
 
         cache_key = "dashboard_org_overview"
         try:
@@ -281,13 +279,10 @@ class AdminDashboardOverviewAPIView(APIView):
     """
 
     authentication_classes = [JWTAuthentication]
-    permission_classes = [IsAuthenticated]
+    # 401 when not logged in; 403 unless Admin (incl. superuser) / Manager / PM.
+    permission_classes = [IsAuthenticated, IsAdminOrManager]
 
     def get(self, request):
-        if not request.user.roles.filter(
-            role_name__in=["Admin", "Manager", "Project Manager"]
-        ).exists():
-            return Response({"error": "Permission denied"}, status=403)
 
         cache_key = "admin_dashboard_overview"
         try:

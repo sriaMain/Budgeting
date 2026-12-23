@@ -8,6 +8,7 @@ interface ApprovalActionBarProps {
   onApprove: (comments: string) => Promise<void>;
   onRequestChanges: (payload: RequestChangesPayload) => Promise<void>;
   sectionOptions: Choice[];
+  confirmApprove?: { title: string; message: React.ReactNode };
 }
 
 /** Thin wrapper over the shared, generic ApprovalActionBar — kept so existing call sites don't change. */

@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Loader2 } from 'lucide-react';
+import { ConfirmDialog } from '../../../components/ConfirmDialog';
 import { WizardFooter, WizardProgress } from '../../../components/onboarding/OnboardingWizard';
 import { CompactFields } from '../../../components/fieldDensity';
 import { BasicInfoStep } from '../steps/BasicInfoStep';
@@ -61,6 +62,8 @@ export const VendorWizardBody: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => {
 };
 
 export const VendorWizardFooter: React.FC<{ wiz: VendorWizard; onCancel?: () => void }> = ({ wiz, onCancel }) => {
+  // The vendor confirms before submitting from the portal - afterwards the form is locked.
+  const [confirmSubmit, setConfirmSubmit] = useState(false);
   if (wiz.loading || wiz.loadError) return null;
   const index = wizardStepIndex(wiz.step);
   const resubmit = wiz.record?.status === 'action_required';
@@ -69,21 +72,38 @@ export const VendorWizardFooter: React.FC<{ wiz: VendorWizard; onCancel?: () => 
     : wiz.docProblems.length
       ? `Required documents missing, rejected or expired: ${wiz.docProblems.map((d) => d.rule.label).join(', ')}`
       : undefined;
+  const submit = () => (wiz.internal ? void wiz.submit() : setConfirmSubmit(true));
   return (
+    <>
     <WizardFooter
       isFirst={index === 0}
       isLast={index === VENDOR_WIZARD_STEPS.length - 1}
       onPrevious={wiz.previous}
       onNext={() => void wiz.next()}
       onSaveDraft={() => void wiz.saveDraft()}
-      onSubmit={wiz.canSubmit ? () => void wiz.submit() : undefined}
+      onSubmit={wiz.canSubmit ? submit : undefined}
       onCancel={onCancel}
       isSaving={wiz.busy === 'save'}
       isSubmitting={wiz.busy === 'submit'}
-      submitLabel={resubmit ? 'Resubmit for approval' : 'Submit for approval'}
+      submitLabel={resubmit ? 'Resubmit' : 'Submit'}
       submitBlockedReason={submitBlockedReason}
       readOnly={!wiz.editable}
       note={wiz.editable && wiz.isDirty ? 'Unsaved changes' : undefined}
     />
+    {!wiz.internal && (
+      <ConfirmDialog
+        isOpen={confirmSubmit}
+        onClose={() => (wiz.busy === 'submit' ? undefined : setConfirmSubmit(false))}
+        onConfirm={async () => {
+          await wiz.submit();
+          setConfirmSubmit(false);
+        }}
+        title={resubmit ? 'Resubmit your registration?' : 'Submit your registration?'}
+        message="Please check your details before submitting. Once submitted, the form is locked while our team reviews your application."
+        confirmLabel={resubmit ? 'Resubmit' : 'Submit registration'}
+        danger={false}
+      />
+    )}
+    </>
   );
 };

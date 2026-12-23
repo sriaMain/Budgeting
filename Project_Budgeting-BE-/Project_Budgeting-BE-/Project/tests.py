@@ -407,6 +407,9 @@ class TMProjectSummaryTests(TestCase):
         self.today = timezone.localdate()
         self.current = month_start(self.today)
         self.user = Account.objects.create_user(username="admin2", email="a2@example.com", password="x")
+        # Editing a project needs a manager role (Admin / Manager / Project Manager).
+        from roles.models import Role
+        self.user.roles.add(Role.objects.get_or_create(role_name="Admin")[0])
         self.api = APIClient()
         self.api.force_authenticate(self.user)
         self.project = make_tm_project(

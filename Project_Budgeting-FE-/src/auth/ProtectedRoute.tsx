@@ -1,4 +1,4 @@
-import { Navigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 import { useAppSelector } from "../hooks/useAppSelector";
 import { useAppDispatch } from "../hooks/useAppDispatch";
 import { useEffect, useState } from "react";
@@ -15,6 +15,7 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
 }) => {
   const dispatch = useAppDispatch();
   const auth = useAppSelector((state) => state.auth);
+  const location = useLocation();
 
   const [checking, setChecking] = useState(true);
 
@@ -43,9 +44,10 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({
     return <div className="text-center p-4">Loading...</div>;
   }
 
-  // No token and not authenticated → redirect to login
+  // No token and not authenticated → redirect to login, which returns here after signing in
+  // (e.g. a task link /task-management?taskId=42 from the NxERP Helpdesk).
   if (!auth.isAuthenticated) {
-    return <Navigate to="/" replace />;
+    return <Navigate to="/" replace state={{ from: location.pathname + location.search }} />;
   }
 
   // Role check (case-insensitive, since role casing isn't guaranteed consistent from the backend)

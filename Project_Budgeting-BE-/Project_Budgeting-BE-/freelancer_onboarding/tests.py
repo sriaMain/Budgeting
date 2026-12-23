@@ -242,7 +242,7 @@ class TimeEntryApprovalTests(TestCase):
         submit_time_entry(entry2)
         self.assertEqual(entry2.status, "submitted")
         self.assertEqual(self.task_assignment.actual_hours, 0)
-        self.assertIsNone(self.task_assignment.cost)
+        self.assertEqual(self.task_assignment.cost, 0)  # rate x 0 approved hours (None only without a rate)
 
     def test_approved_entry_counts_toward_cost_and_billing(self):
         entry = FreelancerTimeEntry.objects.create(

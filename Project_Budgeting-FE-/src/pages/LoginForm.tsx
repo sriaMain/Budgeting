@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useDispatch } from "react-redux";
 import { AlertCircle, ArrowRight, Eye, EyeOff, Loader2, TrendingDown } from "lucide-react";
 import type { LoginFormData, FormErrors } from "../types";
-import axiosInstance from "../utils/axiosInstance";
+import axiosInstance, { markSessionActive } from "../utils/axiosInstance";
 import { useAppNavigation } from "../hooks/useAppNavigation";
 import { parseApiErrors } from "../utils/parseApiErrors";
 import { Toast } from "../components/Toast";
@@ -45,6 +45,9 @@ export const LoginForm: React.FC = () => {
   const [showToast, setShowToast] = useState(false);
   const [isNavigating, setIsNavigating] = useState(false);
   const { goTo } = useAppNavigation();
+  // The page that sent the user here (ProtectedRoute), e.g. a task link; only paths inside this app.
+  const from = (useLocation().state as { from?: string } | null)?.from;
+  const afterLogin = from && from.startsWith("/") && !from.startsWith("//") && from !== "/" ? from : "/dashboard";
   const dispatch = useDispatch();
 
   useEffect(() => {
@@ -92,7 +95,9 @@ export const LoginForm: React.FC = () => {
     };
 
     try {
-      const response = await axiosInstance.post("/accounts/login/", payLoad);
+      // skipAuthRedirect: a 401 here is a login failure to show on the form,
+      // not an expired session to refresh.
+      const response = await axiosInstance.post("/accounts/login/", payLoad, { skipAuthRedirect: true });
 
       if (response.status === 200) {
         // Map backend roles to frontend roles
@@ -103,6 +108,9 @@ export const LoginForm: React.FC = () => {
         } else if (backendRole.toLowerCase() === "project manager" || backendRole.toLowerCase() === "manager") {
           userRole = "manager";
         }
+
+        // The refresh_token cookie is set now: page reloads may restore the session.
+        markSessionActive();
 
         dispatch({
           type: "auth/loginSuccess",
@@ -119,7 +127,7 @@ export const LoginForm: React.FC = () => {
         setIsNavigating(true);
         setShowToast(true);
         setTimeout(() => {
-          goTo("/dashboard");
+          goTo(afterLogin);
         }, 1800);
       }
     } catch (err) {

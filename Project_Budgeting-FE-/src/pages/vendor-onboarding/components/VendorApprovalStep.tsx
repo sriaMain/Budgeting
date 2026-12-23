@@ -1,7 +1,9 @@
 import { formatDateTime as toDMYTime } from '../../../utils/date';
 import React, { useEffect, useState } from 'react';
-import { Check, X, Mail, Loader2, ShieldCheck, MessageSquareWarning, History } from 'lucide-react';
+import { Check, X, Mail, Loader2, ShieldCheck, MessageSquareWarning, History, Ban } from 'lucide-react';
 import { ConfirmDialog } from '../../../components/ConfirmDialog';
+import { Modal } from '../../../components/Modal';
+import { Button } from '../../../components/Button';
 import { RequestInfoModal } from '../../../components/RequestInfoModal';
 import * as api from '../../../services/vendorOnboarding';
 import type { VendorAuditLogEntry, VendorOnboardingChoices } from '../../../types/vendorOnboarding.types';
@@ -16,6 +18,9 @@ export const VendorApprovalStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => 
   const [confirmApprove, setConfirmApprove] = useState(false);
   const [requestChangesOpen, setRequestChangesOpen] = useState(false);
   const [approveBlockers, setApproveBlockers] = useState<string[] | null>(null);
+  const [rejectOpen, setRejectOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectError, setRejectError] = useState('');
   const vendorKey = vendor ? `${vendor.id}:${vendor.updated_at}:${vendor.status}` : '';
 
   useEffect(() => {
@@ -43,8 +48,6 @@ export const VendorApprovalStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => 
   const checklist: [string, boolean][] = [
     ['All onboarding steps complete', wiz.submissionIssues.length === 0],
     ['Required documents verified', !approvalIssues.some((i) => i.key.startsWith('document_'))],
-    ['KYC verified (no blocking KYC issue)', !approvalIssues.some((i) => i.key === 'kyc_status' || i.key === 'compliance_remarks')],
-    ['Bank account verified', !approvalIssues.some((i) => i.key === 'bank_verification_status')],
     ['No open change requests', !approvalIssues.some((i) => i.key === 'change_requests')],
   ];
 
@@ -55,8 +58,32 @@ export const VendorApprovalStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => 
     setConfirmApprove(false);
   };
 
+  const closeReject = () => {
+    if (wiz.busy === 'reject') return;
+    setRejectOpen(false);
+    setRejectReason('');
+    setRejectError('');
+  };
+
+  const reject = async () => {
+    if (!rejectReason.trim()) {
+      setRejectError('Enter the reason - it is emailed to the vendor.');
+      return;
+    }
+    if (await wiz.reject(rejectReason)) closeReject();
+  };
+
   return (
     <div className="space-y-5">
+      {vendor.status === 'rejected' && (
+        <section className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm dark:border-red-500/30 dark:bg-red-500/10">
+          <p className="font-semibold text-red-800 dark:text-red-300">
+            Rejected{vendor.rejected_by_name ? ` by ${vendor.rejected_by_name}` : ''}{vendor.rejected_at ? ` on ${toDMYTime(vendor.rejected_at)}` : ''}
+          </p>
+          {vendor.rejection_reason && <p className="mt-1 whitespace-pre-line text-red-700 dark:text-red-300">{vendor.rejection_reason}</p>}
+          <p className="mt-2 text-xs text-red-700/80 dark:text-red-300/80">Use "Resend link" below to let the vendor correct the details and resubmit.</p>
+        </section>
+      )}
       <section className="rounded-xl border border-gray-200 bg-white p-4 sm:p-5 dark:border-gray-800 dark:bg-gray-900">
         <h3 className="text-sm font-semibold text-gray-900 mb-3 dark:text-white">Approval checklist</h3>
         <ul className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -69,7 +96,7 @@ export const VendorApprovalStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => 
         </ul>
         {vendor.status === 'approved' ? (
           <p className="mt-4 rounded-lg border border-green-200 bg-green-50 p-3 text-sm font-semibold text-green-800 dark:border-green-500/30 dark:bg-green-500/10 dark:text-green-300">
-            Vendor approved - available for Projects, Purchase Orders, Vendor Bills and Payments.
+            {vendor.approved_by_name ? `Vendor approved by ${vendor.approved_by_name}` : 'Vendor onboarding completed'}{vendor.approved_at ? ` on ${toDMYTime(vendor.approved_at)}` : ''} - available for Projects, Purchase Orders, Vendor Bills and Payments.
           </p>
         ) : (approvalIssues.length > 0 || approveBlockers) && (
           <div className="mt-4 rounded-lg border border-risk-600/40 bg-risk-50 p-3 dark:border-red-500/40 dark:bg-red-500/10">
@@ -92,6 +119,16 @@ export const VendorApprovalStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => 
         )}
         {(underReview && (perms?.approve || perms?.request_changes)) && (
           <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
+            {perms?.reject && (
+              <button
+                type="button"
+                onClick={() => setRejectOpen(true)}
+                disabled={!!wiz.busy}
+                className="flex items-center gap-2 px-4 py-2 rounded-lg border border-red-600 text-red-700 text-sm font-semibold hover:bg-red-50 disabled:opacity-50 dark:text-red-400 dark:hover:bg-red-500/10"
+              >
+                <Ban className="w-4 h-4" /> Reject
+              </button>
+            )}
             {perms?.request_changes && (
               <button
                 type="button"
@@ -128,7 +165,11 @@ export const VendorApprovalStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => 
             <p className="font-semibold text-gray-900 dark:text-white">Vendor self-service link</p>
             <p className="text-gray-500 break-words dark:text-gray-400">
               {email?.status === 'sent' && `Sent to ${email.recipient} on ${toDMYTime(email.sent_at)}`}
-              {email?.status === 'failed' && <span className="text-risk-700 dark:text-red-300">Failed to send to {email.recipient} - check the address and try again</span>}
+              {email?.status === 'failed' && (
+                <span className="text-risk-700 dark:text-red-300">
+                  Failed to send to {email.recipient} - {email.error || 'check the email settings and try again'}
+                </span>
+              )}
               {(!email || email.status === 'not_sent') && (vendor.email ? `Not sent yet · will go to ${vendor.email}` : 'Add a contact email in Basic Information to send the secure onboarding link')}
             </p>
           </div>
@@ -181,6 +222,35 @@ export const VendorApprovalStep: React.FC<{ wiz: VendorWizard }> = ({ wiz }) => 
         confirmLabel="Approve vendor"
         danger={false}
       />
+      <Modal
+        isOpen={rejectOpen}
+        onClose={closeReject}
+        title="Reject vendor registration"
+        size="md"
+        footer={
+          <>
+            <Button variant="secondary" className="!w-auto px-6" onClick={closeReject} disabled={wiz.busy === 'reject'}>Cancel</Button>
+            <Button variant="danger" className="!w-auto px-6" onClick={reject} isLoading={wiz.busy === 'reject'}>Reject vendor</Button>
+          </>
+        }
+      >
+        <p className="text-sm text-gray-600 mb-3 dark:text-gray-300">
+          Reject <strong>{vendor.name}</strong>? The vendor is emailed this reason and can no longer edit the form. You can send a new link later to let them resubmit.
+        </p>
+        <label htmlFor="vendor-reject-reason" className="block text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1.5 dark:text-gray-400">
+          Reason <span className="text-red-600">*</span>
+        </label>
+        <textarea
+          id="vendor-reject-reason"
+          rows={4}
+          maxLength={2000}
+          value={rejectReason}
+          onChange={(e) => { setRejectReason(e.target.value); setRejectError(''); }}
+          aria-invalid={!!rejectError}
+          className={`w-full px-4 py-2.5 bg-input-bg rounded-lg text-gray-900 focus:outline-none focus:ring-2 focus:ring-brand-800 dark:bg-gray-800 dark:text-gray-100 dark:focus:ring-violet-500 ${rejectError ? 'ring-2 ring-red-500' : ''}`}
+        />
+        {rejectError && <p className="mt-1.5 text-sm text-red-600 dark:text-red-400">{rejectError}</p>}
+      </Modal>
       <RequestInfoModal
         isOpen={requestChangesOpen}
         onClose={() => setRequestChangesOpen(false)}

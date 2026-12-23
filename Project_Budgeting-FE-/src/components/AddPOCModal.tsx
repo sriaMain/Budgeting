@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { Dropdown } from './Dropdown';
+import { INPUT_CLASS, INPUT_ERROR_CLASS } from './onboarding/fieldStyles';
 import { X } from "lucide-react";
 import { toast } from "react-hot-toast";
 import axiosInstance from "../utils/axiosInstance";
@@ -36,8 +38,9 @@ interface AddPOCModalProps {
 type PocField = 'salutation' | 'first_name' | 'middle_name' | 'last_name' | 'designation' | 'poc_mobile' | 'poc_email';
 type PocErrors = Partial<Record<PocField | 'general', string>>;
 
-const INPUT = 'w-full px-3 py-2.5 border rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all text-sm dark:bg-gray-800 dark:text-gray-100 dark:placeholder-gray-500 dark:focus:ring-violet-500';
-const inputTone = (error?: string) => (error ? 'border-red-500 bg-red-50 dark:bg-red-950/40' : 'border-gray-300 dark:border-gray-700');
+// Same control style as the onboarding forms this contact form is embedded in.
+const INPUT = INPUT_CLASS;
+const inputTone = (error?: string) => (error ? INPUT_ERROR_CLASS : '');
 
 /** Add / edit a client's point of contact (the form only - used inline by the client onboarding
  * wizard and inside <AddPOCModal>). The phone is entered with a dialing-code picker and stored in
@@ -167,15 +170,15 @@ export function PocForm({ companyId, companyName, defaultCountry, poc, onSave, o
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
                     <div className="space-y-2">
                         {label('Salutation', false)}
-                        <select
+                        <Dropdown
                             value={formData.salutation}
-                            onChange={(e) => setValue('salutation', e.target.value)}
-                            onBlur={() => handleBlur('salutation')}
-                            className={`${INPUT} ${inputTone(errors.salutation)}`}
-                        >
-                            <option value="">Select</option>
-                            {SALUTATIONS.map((s) => <option key={s} value={s}>{s}</option>)}
-                        </select>
+                            onChange={(v) => setValue('salutation', v)}
+                            options={SALUTATIONS.map((s) => ({ value: s, label: s }))}
+                            placeholder="Select"
+                            invalid={!!errors.salutation}
+                            ariaLabel="Salutation"
+                            allowClear
+                        />
                         {errorText('salutation')}
                     </div>
                     <div className="space-y-2">

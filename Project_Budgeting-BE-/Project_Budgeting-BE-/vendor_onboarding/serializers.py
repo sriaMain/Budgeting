@@ -127,6 +127,9 @@ class VendorIdentitySerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         errors = {}
+        type_error = Vendor.retired_vendor_type_error(attrs.get("vendor_type"), self.instance)
+        if type_error:
+            errors["vendor_type"] = type_error
         attrs = apply_name_parts(attrs, self.instance)
         name_error = vendor_name_error(attrs, self.instance)
         if name_error:
@@ -164,6 +167,9 @@ class VendorRaiseRequestSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         errors = {}
+        type_error = Vendor.retired_vendor_type_error(attrs.get("vendor_type"))
+        if type_error:
+            errors["vendor_type"] = type_error
         attrs = apply_name_parts(attrs, None)
         name_error = vendor_name_error(attrs, None)
         if name_error:
@@ -172,6 +178,113 @@ class VendorRaiseRequestSerializer(serializers.ModelSerializer):
         if errors:
             raise serializers.ValidationError(errors)
         return attrs
+
+
+# Statuses in which an invitation is still "live" - a second invite to the same email is refused.
+ACTIVE_INVITATION_STATUSES = (
+    "invited", "draft", "action_required", "submitted", "resubmitted", "approval_in_progress",
+)
+
+
+class VendorInviteSerializer(serializers.Serializer):
+    """'Invite Vendor': name + email (required), company name + personal message (optional).
+    The vendor fills in everything else through the emailed secure link."""
+    vendor_name = serializers.CharField(max_length=255, trim_whitespace=True)
+    email = serializers.EmailField(max_length=254)
+    company_name = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
+    message = serializers.CharField(max_length=2000, required=False, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        errors = {}
+        email = attrs["email"].strip().lower()
+        attrs["email"] = email
+        existing = Vendor.objects.filter(email__iexact=email, is_archived=False)
+        if existing.filter(status__in=ACTIVE_INVITATION_STATUSES).exists():
+            errors["email"] = ("An invitation for this email address is already in progress. "
+                               "Use Resend Invitation on that vendor instead.")
+        elif existing.filter(status="approved").exists():
+            errors["email"] = "This email address already belongs to an approved vendor."
+        name = (attrs.get("company_name") or "").strip() or attrs["vendor_name"].strip()
+        if Vendor.objects.filter(name__iexact=name).exists():
+            field = "company_name" if (attrs.get("company_name") or "").strip() else "vendor_name"
+            errors[field] = f'A vendor named "{name}" already exists.'
+        if errors:
+            raise serializers.ValidationError(errors)
+        attrs["display_name"] = name
+        return attrs
+
+    def to_vendor_fields(self):
+        data = self.validated_data
+        return {
+            "name": data["display_name"],
+            "first_name": data["display_name"],
+            "contact_person_name": data["vendor_name"].strip(),
+            "email": data["email"],
+            "invitation_message": (data.get("message") or "").strip(),
+        }
+
+
+class RejectVendorSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=2000, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        if not value.strip():
+            raise serializers.ValidationError("A reason is required to reject a vendor.")
+        return value.strip()
+
+
+def email_error_message(stored_error):
+    """Admin-facing text for VendorEmailLog.error ("<code>: <safe message>"). Rows written before
+    errors were classified hold only an exception class name - give those a generic hint."""
+    if not stored_error:
+        return ""
+    if ": " in stored_error:
+        return stored_error.split(": ", 1)[1]
+    return f"The email could not be sent ({stored_error}). Check the email server settings."
+
+
+WORKFLOW_STATUS_LABELS = {
+    "invited": "Invited",
+    "in_progress": "In Progress",
+    "pending_approval": "Pending Approval",  # vendors submitted before approval was removed
+    "action_required": "Action Required",
+    "approved": "Completed",
+    "rejected": "Rejected",
+    "expired": "Expired",
+}
+
+
+def vendor_workflow_status(vendor):
+    """The vendor's onboarding status in the seven workflow terms (Invited, In Progress, Pending
+    Approval, Action Required, Approved, Rejected, Expired), derived from the stored status - which
+    is unchanged - and, for a vendor still filling the form, whether its link has expired."""
+    if vendor.status in ("submitted", "resubmitted", "approval_in_progress"):
+        return "pending_approval"
+    if vendor.status in ("approved", "rejected", "action_required"):
+        return vendor.status
+    # invited / draft: the form is open - unless the vendor's link has run out.
+    token = vendor.access_tokens.order_by("-created_at").first()
+    if token is not None and (token.expires_at <= timezone.now() or not token.is_active):
+        return "expired"
+    return "invited" if vendor.status == "invited" else "in_progress"
+
+
+def vendor_invitation_status(vendor):
+    """Pending | Sent | Expired | Submitted | Approved | Rejected - the invitation's lifecycle as
+    the admin sees it. Derived from the vendor status, its newest link and the email log."""
+    if vendor.status == "approved":
+        return "approved"
+    if vendor.status == "rejected":
+        return "rejected"
+    if vendor.status in ("submitted", "resubmitted", "approval_in_progress"):
+        return "submitted"
+    token = vendor.access_tokens.order_by("-created_at").first()
+    if token is None:
+        return "pending"
+    if token.expires_at <= timezone.now() or not token.is_active:
+        return "expired"
+    log = vendor.email_logs.filter(template="vendor_invited.html").first()
+    return "sent" if log and log.status == "sent" else "pending"
 
 
 # ---------------------------------------------------------------------------
@@ -630,6 +743,14 @@ class VendorOnboardingDetailSerializer(_VendorProgressMixin, serializers.ModelSe
     # Internal review state (KYC status, risk, bank verification) - admin serializer only.
     review = serializers.SerializerMethodField()
     email_status = serializers.SerializerMethodField()
+    invitation_status = serializers.SerializerMethodField()
+    # Invited / In Progress / Pending Approval / Action Required / Approved / Rejected / Expired.
+    workflow_status = serializers.SerializerMethodField()
+    workflow_status_display = serializers.SerializerMethodField()
+    # The latest approval email to the vendor (status, when, safe error) - for "Resend Approval Email".
+    approval_email = serializers.SerializerMethodField()
+    approved_by_name = serializers.SerializerMethodField()
+    rejected_by_name = serializers.SerializerMethodField()
     # What the requesting user may do, so the UI hides actions their role can't perform.
     permissions = serializers.SerializerMethodField()
 
@@ -644,7 +765,34 @@ class VendorOnboardingDetailSerializer(_VendorProgressMixin, serializers.ModelSe
             "created_by", "created_at", "updated_at", "submitted_at", "approved_at", "is_archived",
             "onboarding_profile", "kyc", "bank_detail", "procurement_detail", "documents", "change_requests",
             "current_approval_stage", "is_current_approver",
+            "invitation_status", "invitation_message", "approved_by_name",
+            "rejected_at", "rejected_by_name", "rejection_reason",
+            "workflow_status", "workflow_status_display", "approval_email",
         )
+
+    def get_invitation_status(self, obj):
+        return vendor_invitation_status(obj)
+
+    def get_workflow_status(self, obj):
+        return vendor_workflow_status(obj)
+
+    def get_workflow_status_display(self, obj):
+        return WORKFLOW_STATUS_LABELS[vendor_workflow_status(obj)]
+
+    def get_approval_email(self, obj):
+        if obj.status != "approved":
+            return None
+        log = obj.email_logs.filter(template="vendor_fully_approved.html", recipient=obj.email).first() if obj.email else None
+        if log is None:
+            return {"status": "not_sent", "sent_at": None, "error": None if obj.email else "The vendor has no email address."}
+        return {"status": log.status, "sent_at": log.created_at,
+                "error": email_error_message(log.error) if log.status == "failed" else None}
+
+    def get_approved_by_name(self, obj):
+        return _display_name(obj.approved_by)
+
+    def get_rejected_by_name(self, obj):
+        return _display_name(obj.rejected_by)
 
     def get_financials(self, obj):
         # The list view pre-computes these for every vendor in 4 grouped queries and passes
@@ -686,7 +834,10 @@ class VendorOnboardingDetailSerializer(_VendorProgressMixin, serializers.ModelSe
         log = obj.email_logs.filter(template="vendor_invited.html").first()
         if not log:
             return {"status": "not_sent", "recipient": obj.email or None, "sent_at": None, "sender": None}
-        return {"status": log.status, "recipient": log.recipient, "sent_at": log.created_at, "sender": log.sender}
+        return {
+            "status": log.status, "recipient": log.recipient, "sent_at": log.created_at, "sender": log.sender,
+            "error": email_error_message(log.error) if log.status == "failed" else "",
+        }
 
     def get_permissions(self, obj):
         from .access import can_edit, can_edit_master_fields, has_permission, is_editable_status
@@ -705,6 +856,7 @@ class VendorOnboardingDetailSerializer(_VendorProgressMixin, serializers.ModelSe
             "verify": has_permission(user, "vendor.verify") and obj.status != "approved",
             "approve": has_permission(user, "vendor.approve") and is_approver,
             "request_changes": has_permission(user, "vendor.request_changes") and is_approver,
+            "reject": has_permission(user, "vendor.approve") and is_approver,
             "send_email": has_permission(user, "vendor.create") and obj.status != "approved",
             "delete": has_permission(user, "vendor.delete"),
             "view_unmasked_bank": has_permission(user, "vendor.bank.view_unmasked"),
@@ -750,7 +902,7 @@ class VendorPublicDetailSerializer(_VendorProgressMixin, serializers.ModelSerial
             "vendor_reference_no", "name", "first_name", "middle_name", "last_name", "email", "phone",
             "vendor_type", "vendor_type_display", "contact_person_name",
             "status", "status_display", "current_stage", "last_saved_step", "progress_percentage", "onboarding",
-            "editable", "submitted_at", "approved_at",
+            "editable", "submitted_at", "approved_at", "rejection_reason",
             "onboarding_profile", "kyc", "bank_detail", "procurement_detail", "documents",
             "open_change_request",
         )

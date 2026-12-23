@@ -1,0 +1,20 @@
+{% extends "emails/vendor_onboarding/_layout.html" %}
+
+{% block title %}Vendor Onboarding Completed – {{ vendor_name }}{% endblock %}
+{% block preheader %}{{ vendor_name }} has completed and submitted the vendor onboarding form.{% endblock %}
+{% block heading %}Vendor Onboarding Completed{% endblock %}
+
+{% block body %}
+<p style="margin:0 0 16px;">Hello Team,</p>
+<p style="margin:0 0 16px;">The vendor <strong>{{ vendor_name }}</strong>{% if vendor_email %} ({{ vendor_email }}){% endif %} has successfully completed and submitted the onboarding form. The vendor submission is available in the Vendor Management section.</p>
+
+{% include "emails/vendor_onboarding/_vendor_info_card.html" %}
+
+<p style="text-align:center;margin:22px 0 0;">
+  <a href="{{ admin_review_url }}" style="display:inline-block;background-color:#6d28d9;color:#ffffff;text-decoration:none;padding:13px 32px;border-radius:6px;font-weight:700;font-size:14px;font-family:Arial,Helvetica,sans-serif;">View Vendor Details</a>
+</p>
+{% endblock %}
+
+{% block footer %}
+<p style="margin:0;">This is an automated notification from the {{ company_name }} Vendor Onboarding system.</p>
+{% endblock %}

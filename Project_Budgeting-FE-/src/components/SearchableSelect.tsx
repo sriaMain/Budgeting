@@ -6,7 +6,7 @@
  * matches the existing "Client"/"Price list" field styling by hand.
  *
  * Opt-in extras (existing callers are unaffected): `size` for the 40px / 36px
- * dense-form heights, `invalid` for an error border, `id` / `ariaLabel` so a
+ * dense-form heights or `lg` for the default look at InputField's height, `invalid` for an error border, `id` / `ariaLabel` so a
  * <label htmlFor> can name it, and `portal` to float the list over its
  * surroundings - needed inside scrolling containers such as a table, which
  * would otherwise clip it.
@@ -31,12 +31,13 @@ interface SearchableSelectProps {
     id?: string;
     ariaLabel?: string;
     invalid?: boolean;
-    size?: 'default' | 'md' | 'sm';
+    size?: 'default' | 'lg' | 'md' | 'sm';
     portal?: boolean;
 }
 
 const TRIGGER_SIZE = {
     default: 'px-4 py-2.5 rounded-lg',
+    lg: 'px-4 py-3.5 rounded-lg',
     md: 'h-10 px-3 text-sm rounded-md',
     sm: 'h-9 px-2.5 text-sm rounded-md',
 };
@@ -138,12 +139,14 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
         }
     };
 
+    // 'lg' is the default look, only taller.
+    const large = size === 'default' || size === 'lg';
     const triggerBorder = invalid
         ? 'border-red-500 focus:ring-red-500 dark:border-red-500'
-        : size === 'default'
+        : large
             ? 'border-gray-300 focus:ring-blue-600 dark:border-gray-700 dark:focus:ring-violet-500'
             : 'border-gray-300 focus:border-teal-600 focus:ring-teal-600 dark:border-gray-700 dark:focus:ring-violet-500';
-    const focusRing = size === 'default' ? 'focus:ring-2' : 'focus:ring-1';
+    const focusRing = large ? 'focus:ring-2' : 'focus:ring-1';
     const listboxId = id ? `${id}-listbox` : undefined;
 
     const menu = isOpen && (
@@ -176,7 +179,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                                 tabIndex={-1}
                                 onClick={() => handleSelect(option)}
                                 onMouseEnter={() => setActiveIndex(index)}
-                                className={`w-full text-left px-4 py-2 flex items-baseline gap-2 ${size === 'default' ? '' : 'text-sm'} ${index === activeIndex ? 'bg-gray-50 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
+                                className={`w-full text-left px-4 py-2 flex items-baseline gap-2 ${large ? '' : 'text-sm'} ${index === activeIndex ? 'bg-gray-50 dark:bg-gray-700' : 'hover:bg-gray-50 dark:hover:bg-gray-700'}`}
                             >
                                 <span className="text-gray-900 truncate shrink-0 max-w-full dark:text-gray-100">{option.label}</span>
                                 {option.sublabel && (
@@ -216,7 +219,7 @@ export const SearchableSelect: React.FC<SearchableSelectProps> = ({
                     <span className="text-gray-400 truncate dark:text-gray-500">{placeholder}</span>
                 )}
                 <svg
-                    className={`${size === 'default' ? 'w-5 h-5' : 'w-4 h-4'} text-gray-400 shrink-0 transition-transform dark:text-gray-500 ${isOpen ? 'rotate-180' : ''}`}
+                    className={`${large ? 'w-5 h-5' : 'w-4 h-4'} text-gray-400 shrink-0 transition-transform dark:text-gray-500 ${isOpen ? 'rotate-180' : ''}`}
                     fill="none"
                     stroke="currentColor"
                     viewBox="0 0 24 24"

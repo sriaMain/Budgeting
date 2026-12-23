@@ -133,6 +133,10 @@ class Vendor(models.Model):
         ('non_profit', 'Non-Profit'),
         ('other', 'Other'),
     ]
+    # 'freelancer' is retired as a vendor type (freelancers have their own module): it stays in
+    # VENDOR_TYPE_CHOICES only so existing vendors keep their value; it can't be chosen any more.
+    RETIRED_VENDOR_TYPES = ('freelancer',)
+    SELECTABLE_VENDOR_TYPE_CHOICES = list(filter(lambda c: c[0] != 'freelancer', VENDOR_TYPE_CHOICES))
 
     STATUS_CHOICES = [
         ('invited', 'Invited'),
@@ -141,7 +145,10 @@ class Vendor(models.Model):
         ('action_required', 'Action Required'),
         ('resubmitted', 'Resubmitted'),
         ('approval_in_progress', 'Approval In Progress'),
-        ('approved', 'Approved'),
+        # Stored value kept as 'approved' (finance / project vendor lookups filter on it); since
+        # submission completes onboarding without an approval step, it is shown as Completed.
+        ('approved', 'Completed'),
+        ('rejected', 'Rejected'),
     ]
 
     name = models.CharField(max_length=255, unique=True)
@@ -182,6 +189,9 @@ class Vendor(models.Model):
     # "backend-managed" group above, so it must NOT be editable=False, or DRF
     # silently treats it as read_only and drops it from every PATCH payload.
     last_saved_step = models.PositiveSmallIntegerField(default=1)
+    # Onboarding steps finished with "Save & Next" (vendor_onboarding.progress step keys), in order.
+    # Written only by the wizard's sections save (`completed_step`); drives the green ticks.
+    completed_onboarding_steps = models.JSONField(default=list, blank=True, editable=False)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -191,6 +201,19 @@ class Vendor(models.Model):
     )
     submitted_at = models.DateTimeField(null=True, blank=True, editable=False)
     approved_at = models.DateTimeField(null=True, blank=True, editable=False)
+    approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        editable=False, related_name='vendors_approved',
+    )
+    # Reject (final, with a reason emailed to the vendor) - the admin can re-invite afterwards.
+    rejected_at = models.DateTimeField(null=True, blank=True, editable=False)
+    rejected_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        editable=False, related_name='vendors_rejected',
+    )
+    rejection_reason = models.TextField(blank=True, editable=False)
+    # Optional personal message from the admin, included in the invitation email (and resends).
+    invitation_message = models.TextField(blank=True)
     # Hides a request from the default Vendor Requests list/tabs without
     # deleting it - the record and its full approval history stay intact and
     # remain viewable with the "show archived" filter. Purely a visibility
@@ -199,6 +222,14 @@ class Vendor(models.Model):
 
     def __str__(self):
         return self.name
+
+    @classmethod
+    def retired_vendor_type_error(cls, value, instance=None):
+        """Message when `value` is a retired vendor type being newly chosen; None otherwise.
+        A vendor that already has the legacy type keeps it when other fields are edited."""
+        if value in cls.RETIRED_VENDOR_TYPES and getattr(instance, "vendor_type", None) != value:
+            return "Individual / Freelancer is no longer a vendor type - onboard freelancers from the Freelancer module."
+        return None
 
     @staticmethod
     def build_name(first_name, middle_name, last_name):

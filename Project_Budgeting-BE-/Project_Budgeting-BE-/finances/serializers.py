@@ -840,6 +840,12 @@ class ProjectAttachmentSerializer(serializers.ModelSerializer):
 
 
 class ExpensePaymentSerializer(serializers.ModelSerializer):
+    payment_method = serializers.ChoiceField(
+        choices=ExpensePayment.PAYMENT_METHOD_CHOICES,
+        error_messages={"invalid_choice": "\"{input}\" is not a valid payment method. Choose Cash, Bank Transfer, Check, UPI, Card or Other."},
+    )
+    payment_method_display = serializers.CharField(source='get_payment_method_display', read_only=True)
+
     class Meta:
         model = ExpensePayment
         fields = (
@@ -847,6 +853,7 @@ class ExpensePaymentSerializer(serializers.ModelSerializer):
             'payment_date',
             'amount',
             'payment_method',
+            'payment_method_display',
             'reference_no',
             'created_at',
         )

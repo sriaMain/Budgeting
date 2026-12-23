@@ -47,7 +47,11 @@ export type VendorRequestStatus =
   | 'action_required'
   | 'resubmitted'
   | 'approval_in_progress'
-  | 'approved';
+  | 'approved'
+  | 'rejected';
+
+/** The invitation's lifecycle as the admin sees it (derived server-side). */
+export type VendorInvitationStatus = 'pending' | 'sent' | 'expired' | 'submitted' | 'approved' | 'rejected';
 
 export const CHANGE_REQUEST_SECTIONS = [
   'vendor_details',
@@ -200,6 +204,8 @@ export interface VendorEmailStatus {
   recipient: string | null;
   sent_at: string | null;
   sender: string | null;
+  /** Safe, admin-readable reason when status is 'failed' (never credentials or tokens). */
+  error?: string;
 }
 
 /** What the requesting user may do with this vendor (server-computed from their role's permissions). */
@@ -214,6 +220,8 @@ export interface VendorPermissions {
   view_unmasked_bank: boolean;
   upload_documents: boolean;
   delete_documents: boolean;
+  /** Final rejection (with a reason) - the current approver only. */
+  reject?: boolean;
   /** Rating / headcount - still editable after the vendor is submitted or approved. */
   edit_master?: boolean;
 }
@@ -337,7 +345,53 @@ export interface VendorOnboardingDetail {
   review: VendorReview;
   email_status: VendorEmailStatus;
   permissions: VendorPermissions;
+  invitation_status?: VendorInvitationStatus;
+  invitation_message?: string;
+  approved_by_name?: string | null;
+  rejected_at?: string | null;
+  rejected_by_name?: string | null;
+  rejection_reason?: string;
+  /** Invited / In Progress / Pending Approval / Action Required / Approved / Rejected / Expired. */
+  workflow_status?: VendorWorkflowStatus;
+  workflow_status_display?: string;
+  /** Latest approval email to the vendor (approved vendors only). */
+  approval_email?: { status: 'sent' | 'failed' | 'not_sent'; sent_at: string | null; error: string | null } | null;
+  /** On approve / reject / request-changes responses: what happened to the vendor's email. */
+  notification_email?: NotificationEmailOutcome;
 }
+
+export type VendorWorkflowStatus =
+  | 'invited' | 'in_progress' | 'pending_approval' | 'action_required' | 'approved' | 'rejected' | 'expired';
+
+/** 'sent' / 'failed' come from the email log; 'queued' = a background worker sends it later. */
+export interface NotificationEmailOutcome {
+  status: 'sent' | 'failed' | 'queued' | 'not_sent';
+  error: string | null;
+  at?: string;
+}
+
+/** GET vendors/<id>/email-history/ */
+export interface VendorEmailHistoryEntry {
+  id: number;
+  email_type: string;
+  template: string;
+  subject: string;
+  recipient: string;
+  status: 'sent' | 'failed';
+  error: string | null;
+  created_at: string;
+}
+
+/** POST vendors/invite/ */
+export interface InviteVendorPayload {
+  vendor_name: string;
+  email: string;
+  company_name: string;
+  message: string;
+}
+
+/** 'sent' / 'failed' from the email log, or 'queued' when a background worker sends it. */
+export type EmailDelivery = 'sent' | 'failed' | 'queued';
 
 /** The onboarding steps, in the backend's order (vendor_onboarding/progress.py VENDOR_ONBOARDING_STEPS). */
 export type VendorOnboardingStepKey = 'basic' | 'kyc' | 'address' | 'banking' | 'commercial' | 'documents' | 'approved';
@@ -470,6 +524,8 @@ export interface VendorSectionsPayload {
   bank_detail?: Record<string, unknown>;
   procurement_detail?: Record<string, unknown>;
   last_saved_step?: number;
+  /** Save & Next: the step just completed (server step key). Save Draft never sends it. */
+  completed_step?: string;
 }
 
 /** Upload options passed to the document endpoints (see DocumentList's UploadOptions). */
