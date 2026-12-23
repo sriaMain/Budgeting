@@ -2,14 +2,28 @@
 
 Each module's urls.py is included under its prefix. Django tries patterns top to bottom:
 specific prefixes first, then the modules sharing the plain "api/" prefix, and the DEBUG
-static/media helpers last. "/" and "/api/" have no view and return 404.
+static/media helpers last.
+
+"/" and "/api/" are the endpoint index (core/endpoint_index.py; 404 unless
+ENDPOINT_INDEX_ENABLED). /api/schema/ and /api/docs/ are the OpenAPI schema and Swagger UI
+(myproject/views.py; staff-only unless API_DOCS_PUBLIC). /favicon.ico answers 204.
 """
 from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
 
+from core.endpoint_index import endpoint_index_view
+
+from .views import DocsSchemaView, DocsSwaggerView, favicon
+
 urlpatterns = [
+    # Service routes, ahead of the "api/" includes so they always win.
+    path('', endpoint_index_view, name='endpoint-index'),
+    path('api/', endpoint_index_view, name='api-endpoint-index'),
+    path('api/schema/', DocsSchemaView.as_view(), name='api-schema'),
+    path('api/docs/', DocsSwaggerView.as_view(url_name='api-schema'), name='api-docs'),
+    path('favicon.ico', favicon, name='favicon'),
     path('admin/', admin.site.urls),
     path('api/accounts/', include('accounts.urls')),
     path('api/roles/', include('roles.urls')),

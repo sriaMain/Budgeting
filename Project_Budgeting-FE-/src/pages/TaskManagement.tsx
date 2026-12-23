@@ -226,6 +226,8 @@ export const TaskManagement: React.FC<TaskManagementProps> = ({ userRole, curren
   // Additional Time Requests State
   const [pendingRequests, setPendingRequests] = useState<any[]>([]);
   const [isLoadingRequests, setIsLoadingRequests] = useState(false);
+  // Why the pending list couldn't load - shown in place of "No pending requests".
+  const [pendingRequestsError, setPendingRequestsError] = useState<string | null>(null);
   const [selectedTaskDetails, setSelectedTaskDetails] = useState<any | null>(null);
   const [isLoadingTaskDetails, setIsLoadingTaskDetails] = useState(false);
   const [showTaskDetailsModal, setShowTaskDetailsModal] = useState(false);
@@ -603,14 +605,28 @@ export const TaskManagement: React.FC<TaskManagementProps> = ({ userRole, curren
 
   const fetchPendingRequests = async () => {
     setIsLoadingRequests(true);
+    setPendingRequestsError(null);
     try {
       const response = await axiosInstance.get('tasks/extra-hours/pending/');
       if (response.status === 200 && Array.isArray(response.data)) {
         setPendingRequests(response.data);
+      } else {
+        throw new Error('Unexpected response from the server.');
       }
     } catch (error) {
       console.error('Failed to fetch pending requests:', error);
-      toast.error('Failed to load pending requests');
+      const { status, data } = (error as {
+        response?: { status?: number; data?: { error?: string; message?: string; detail?: string } };
+      })?.response ?? {};
+      const message = data?.error || data?.message || data?.detail || (
+        status === 403 ? "You don't have permission to view pending requests."
+          : status ? `Failed to load pending requests (HTTP ${status}).`
+            : 'Failed to load pending requests. Check your connection and try again.'
+      );
+      // Don't keep showing an old list (or an empty one) as if it were current.
+      setPendingRequests([]);
+      setPendingRequestsError(message);
+      toast.error(message);
     } finally {
       setIsLoadingRequests(false);
     }
@@ -2733,6 +2749,17 @@ export const TaskManagement: React.FC<TaskManagementProps> = ({ userRole, curren
                 {isLoadingRequests ? (
                   <div className="flex items-center justify-center py-12">
                     <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
+                  </div>
+                ) : pendingRequestsError ? (
+                  <div role="alert" className="text-center py-12">
+                    <p className="text-red-600 dark:text-red-400 font-medium">{pendingRequestsError}</p>
+                    <button
+                      type="button"
+                      onClick={fetchPendingRequests}
+                      className="mt-4 px-4 py-2 text-sm font-semibold text-blue-600 border border-blue-600 rounded-lg hover:bg-blue-50 dark:text-blue-400 dark:border-blue-400 dark:hover:bg-gray-800"
+                    >
+                      Retry
+                    </button>
                   </div>
                 ) : pendingRequests.length === 0 ? (
                   <div className="text-center py-12">

@@ -3285,18 +3285,22 @@ class RequestExtraHoursAPIView(APIView):
             return Response({"error": "Task not found"}, status=404)
 
 
+# Who may see and decide additional time requests. user_has_any_role also counts a superuser
+# as "Admin" - the same rule as ExtraHoursHistoryAPIView, so Pending and History agree.
+EXTRA_HOURS_REVIEWER_ROLES = ["Project Manager", "Admin"]
+EXTRA_HOURS_REVIEWER_DENIED = "Only an Admin or Project Manager can review additional time requests."
+
+
 class PendingExtraHoursAPIView(APIView):
     permission_classes = [IsAuthenticated]
     authentication_classes = [JWTAuthentication]
 
     def get(self, request):
-        # Only PM / Admin
-        if not request.user.roles.filter(
-            role_name__in=["Project Manager", "Admin"]
-        ).exists():
-            return Response(status=403)
+        if not user_has_any_role(request.user, EXTRA_HOURS_REVIEWER_ROLES):
+            return Response({"error": EXTRA_HOURS_REVIEWER_DENIED}, status=403)
 
-        requests = TaskExtraHoursRequest.objects.filter(status="pending")
+        requests = (TaskExtraHoursRequest.objects.filter(status="pending")
+                    .select_related("task", "requested_by").order_by("id"))
 
         data = [
             {
@@ -3325,37 +3329,39 @@ class ReviewExtraHoursAPIView(APIView):
     authentication_classes = [JWTAuthentication]
 
     def post(self, request, request_id):
+        from django.db import transaction
 
-        # Only PM / Admin
-        if not request.user.roles.filter(
-            role_name__in=["Project Manager", "Admin"]
-        ).exists():
-            return Response(status=403)
-
-        req = TaskExtraHoursRequest.objects.get(id=request_id)
+        if not user_has_any_role(request.user, EXTRA_HOURS_REVIEWER_ROLES):
+            return Response({"error": EXTRA_HOURS_REVIEWER_DENIED}, status=403)
 
         serializer = TaskExtraHoursReviewSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-
         action = serializer.validated_data["action"]
 
-        if action == "approve":
-            # 🔥 CALCULATE FINAL HOURS
-            req.approved_allocated_hours = (
-                req.previous_allocated_hours + req.requested_hours
-            )
+        with transaction.atomic():
+            # Locked, so two reviewers clicking at once can't both add the hours.
+            req = (TaskExtraHoursRequest.objects.select_for_update()
+                   .select_related("task").filter(id=request_id).first())
+            if req is None:
+                return Response({"error": "Request not found"}, status=404)
+            if req.status != "pending":
+                # Approving again would add the extra hours to the task a second time.
+                return Response({"error": f"This request was already {req.status}."}, status=409)
 
-            # 🔥 UPDATE TASK
-            req.task.allocated_hours = req.approved_allocated_hours
-            req.task.save()
+            if action == "approve":
+                previous = req.previous_allocated_hours
+                if previous is None:
+                    previous = req.task.allocated_hours
+                req.approved_allocated_hours = previous + req.requested_hours
+                req.task.allocated_hours = req.approved_allocated_hours
+                req.task.save()
+                req.status = "approved"
+            else:
+                req.status = "rejected"
 
-            req.status = "approved"
-        else:
-            req.status = "rejected"
-
-        req.reviewed_by = request.user
-        req.reviewed_at = timezone.now()
-        req.save()
+            req.reviewed_by = request.user
+            req.reviewed_at = timezone.now()
+            req.save()
 
         return Response({
             "task": req.task.title,
